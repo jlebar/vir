@@ -35,22 +35,20 @@ def validationCtx (f : Function) : ValidationCtx :=
     block? := f.block?
     returnTy := f.returnTy }
 
-def InstrOk (f : Function) (instr : Instr) : Prop :=
-  instr.IsOk f.validationCtx
-
 end Function
 
 def Val.IsOk (val : Val) (f : Function) : Prop :=
   match val with
   | .const c => c.IsOk
-  | .instr i => f.InstrOk i
+  | .instr i => i.IsOk f.validationCtx
 
 def Block.IsOk (block : Block) (f : Function) : Prop :=
+  -- I'm just a simple imperative programmer, don't mind me.
   let res : Option Prop := do
     let instrs : List Instr ← block.instrs.toList.mapM f.instr?
     let rest : List Instr := instrs.dropLast
     let terminator : Instr ← instrs.getLast?
-    (∀ instr ∈ instrs, f.InstrOk instr) ∧
+    (∀ instr ∈ instrs, instr.IsOk f.validationCtx) ∧
     (∀ instr ∈ rest, ¬ InstrClass.IsTerminator instr) ∧
     InstrClass.IsTerminator terminator
 

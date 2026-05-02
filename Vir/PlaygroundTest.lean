@@ -25,7 +25,7 @@ def addI32Payload : BinInstr :=
   { kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }
 
 attribute [local simp]
-  Function.IsOk Function.InstrOk Block.IsOk Val.IsOk
+  Function.IsOk Block.IsOk Val.IsOk
   Function.instr? Function.validationCtx
   Function.val? Function.block?
   Instr.IsOk InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
@@ -39,7 +39,7 @@ def returnI32Function : Function :=
     blocks := #[]
     vals := #[some i32Const0] }
 
-example : returnI32Function.InstrOk (retInstr val0) := by
+example : (retInstr val0).IsOk returnI32Function.validationCtx := by
   simp [returnI32Function]
 
 def returnI32WithVoidValue : Function :=
@@ -48,7 +48,7 @@ def returnI32WithVoidValue : Function :=
     blocks := #[]
     vals := #[some Val.void] }
 
-example : ¬ returnI32WithVoidValue.InstrOk (retInstr val0) := by
+example : ¬ (retInstr val0).IsOk returnI32WithVoidValue.validationCtx := by
   simp [returnI32WithVoidValue]
 
 def returnVoidFunction : Function :=
@@ -57,7 +57,7 @@ def returnVoidFunction : Function :=
     blocks := #[]
     vals := #[some Val.void] }
 
-example : returnVoidFunction.InstrOk (retInstr val0) := by
+example : (retInstr val0).IsOk returnVoidFunction.validationCtx := by
   simp [returnVoidFunction]
 
 def returnVoidWithPoisonFunction : Function :=
@@ -66,7 +66,7 @@ def returnVoidWithPoisonFunction : Function :=
     blocks := #[]
     vals := #[some voidPoison] }
 
-example : ¬ returnVoidWithPoisonFunction.InstrOk (retInstr val0) := by
+example : ¬ (retInstr val0).IsOk returnVoidWithPoisonFunction.validationCtx := by
   simp [returnVoidWithPoisonFunction]
 
 example : ¬ Const.IsOk (.poison Ty.void) := by
@@ -78,10 +78,10 @@ def addI32Function : Function :=
     blocks := #[]
     vals := #[some i32Const0, some i32Const1] }
 
-example : addI32Function.InstrOk (addInstr Ty.i32 val0 val1) := by
+example : (addInstr Ty.i32 val0 val1).IsOk addI32Function.validationCtx := by
   simp [addI32Function]
 
-example : ¬ addI32Function.InstrOk (addInstr (.int 0) val0 val1) := by
+example : ¬ (addInstr (.int 0) val0 val1).IsOk addI32Function.validationCtx := by
   simp [addI32Function]
 
 example : InstrClass.opers addI32Payload = [val0, val1] := by
