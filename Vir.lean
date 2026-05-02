@@ -1,10 +1,14 @@
 import Vir.Ty
 import Vir.Id
+import Vir.InstrCore
 import Vir.ValidationCtx
 import Vir.InstrClass
 import Vir.Instrs
 import Vir.Instr
-import Vir.IR
+import Vir.Const
+import Vir.Val
+import Vir.Block
+import Vir.Function
 
 /-!
 # `Vir`

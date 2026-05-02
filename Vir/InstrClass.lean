@@ -8,9 +8,12 @@ namespace Vir
 
 class InstrClass (I : Type) where
   ty : I → Ty
+  opers : I → List ValId
   IsTerminator : I → Prop
-  IsOk : I → ValidationCtx → Prop
+  -- Payload-local validation hook. Prefer `Instr.IsOk` for full validation;
+  -- the aggregate `Instr` check adds cross-cutting rules shared by all payloads.
+  IsOkImpl : I → ValidationCtx → Prop
 
-export InstrClass (ty IsTerminator IsOk)
+export InstrClass (ty opers IsTerminator)
 
 end Vir

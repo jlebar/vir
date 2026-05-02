@@ -13,6 +13,7 @@ def val3 : ValId := ⟨3⟩
 
 def i32Const0 : Val := .const (.int (0#32))
 def i32Const1 : Val := .const (.int (1#32))
+def voidPoison : Val := .const (.poison Ty.void)
 
 def retInstr (value : ValId) : Instr :=
   .ret { value }
@@ -23,6 +24,15 @@ def addInstr (ty : Ty) (lhs rhs : ValId) : Instr :=
 def addI32Payload : BinInstr :=
   { kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }
 
+attribute [local simp]
+  Function.IsOk Function.InstrOk Block.IsOk Val.IsOk
+  Function.instr? Function.validationCtx
+  Function.val? Function.block?
+  Instr.IsOk InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
+  Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
+  retInstr addInstr addI32Payload val0 val1 val2 val3 i32Const0 i32Const1
+  voidPoison Val.void
+
 def returnI32Function : Function :=
   { paramTys := []
     returnTy := Ty.i32
@@ -30,9 +40,7 @@ def returnI32Function : Function :=
     vals := #[some i32Const0] }
 
 example : returnI32Function.InstrOk (retInstr val0) := by
-  simp [returnI32Function, Function.InstrOk, retInstr, InstrClass.IsOk,
-    Function.validationCtx, Function.valTy?, Function.val?, val0, i32Const0,
-    Val.ty, Const.ty]
+  simp [returnI32Function]
 
 def returnI32WithVoidValue : Function :=
   { paramTys := []
@@ -41,9 +49,28 @@ def returnI32WithVoidValue : Function :=
     vals := #[some Val.void] }
 
 example : ¬ returnI32WithVoidValue.InstrOk (retInstr val0) := by
-  simp [returnI32WithVoidValue, Function.InstrOk, retInstr, InstrClass.IsOk,
-    Function.validationCtx, Function.valTy?, Function.val?, val0, Val.void,
-    Val.ty, Const.ty]
+  simp [returnI32WithVoidValue]
+
+def returnVoidFunction : Function :=
+  { paramTys := []
+    returnTy := Ty.void
+    blocks := #[]
+    vals := #[some Val.void] }
+
+example : returnVoidFunction.InstrOk (retInstr val0) := by
+  simp [returnVoidFunction]
+
+def returnVoidWithPoisonFunction : Function :=
+  { paramTys := []
+    returnTy := Ty.void
+    blocks := #[]
+    vals := #[some voidPoison] }
+
+example : ¬ returnVoidWithPoisonFunction.InstrOk (retInstr val0) := by
+  simp [returnVoidWithPoisonFunction]
+
+example : ¬ Const.IsOk (.poison Ty.void) := by
+  simp
 
 def addI32Function : Function :=
   { paramTys := []
@@ -52,23 +79,19 @@ def addI32Function : Function :=
     vals := #[some i32Const0, some i32Const1] }
 
 example : addI32Function.InstrOk (addInstr Ty.i32 val0 val1) := by
-  simp [addI32Function, Function.InstrOk, addInstr, InstrClass.IsOk,
-    Function.validationCtx, Function.valTy?, Function.val?, val0, val1,
-    i32Const0, i32Const1, Val.ty, Const.ty, Ty.IsOk, Ty.IsInt]
+  simp [addI32Function]
 
 example : ¬ addI32Function.InstrOk (addInstr (.int 0) val0 val1) := by
-  simp [addI32Function, Function.InstrOk, addInstr, InstrClass.IsOk,
-    Function.validationCtx, Ty.IsOk]
+  simp [addI32Function]
 
-example : InstrClass.IsOk addI32Payload addI32Function.validationCtx := by
-  simp [InstrClass.IsOk, addI32Payload, addI32Function, Function.validationCtx,
-    Function.valTy?, Function.val?, val0, val1, i32Const0, i32Const1, Val.ty,
-    Const.ty, Ty.IsOk, Ty.IsInt]
+example : InstrClass.opers addI32Payload = [val0, val1] := by
+  rfl
 
-example : InstrClass.IsOk (Instr.bin addI32Payload) addI32Function.validationCtx := by
-  simp [InstrClass.IsOk, addI32Payload, addI32Function, Function.validationCtx,
-    Function.valTy?, Function.val?, val0, val1, i32Const0, i32Const1, Val.ty,
-    Const.ty, Ty.IsOk, Ty.IsInt]
+example : (Instr.bin addI32Payload).IsOk addI32Function.validationCtx := by
+  simp [addI32Function]
+
+example : InstrClass.opers (Instr.bin addI32Payload) = [val0, val1] := by
+  rfl
 
 def returnI32Block : Block :=
   { name := none
@@ -77,14 +100,15 @@ def returnI32Block : Block :=
 def returnI32BlockFunction : Function :=
   { paramTys := []
     returnTy := Ty.i32
-    blocks := #[]
+    blocks := #[some returnI32Block]
     vals := #[some i32Const0, some (.instr (retInstr val0))] }
 
-example : returnI32BlockFunction.BlockOk returnI32Block := by
-  simp [returnI32BlockFunction, returnI32Block, Function.BlockOk,
-    Function.instr?, Function.InstrOk, InstrClass.IsOk, InstrClass.IsTerminator,
-    Function.validationCtx, Function.valTy?, Function.val?, retInstr, val0,
-    val1, i32Const0, Val.ty, Const.ty]
+example : returnI32Block.IsOk returnI32BlockFunction := by
+  simp [returnI32BlockFunction, returnI32Block]
+  exact ⟨True, trivial⟩
+
+example : returnI32BlockFunction.IsOk := by
+  simp [returnI32BlockFunction, returnI32Block]
   exact ⟨True, trivial⟩
 
 def missingTerminatorBlock : Block :=
@@ -102,22 +126,14 @@ def addThenRetFunction : Function :=
       some (.instr (retInstr val2))
     ] }
 
-example : ¬ addThenRetFunction.BlockOk missingTerminatorBlock := by
-  simp [addThenRetFunction, missingTerminatorBlock, Function.BlockOk,
-    Function.instr?, Function.InstrOk, InstrClass.IsOk, InstrClass.IsTerminator,
-    Function.validationCtx, Function.valTy?, Function.val?, addInstr, retInstr,
-    val0, val1, val2, i32Const0, i32Const1, Val.ty, Const.ty, Ty.IsOk,
-    Ty.IsInt]
+example : ¬ missingTerminatorBlock.IsOk addThenRetFunction := by
+  simp [addThenRetFunction, missingTerminatorBlock]
 
 def terminatorInMiddleBlock : Block :=
   { name := none
     instrs := #[val3, val2] }
 
-example : ¬ addThenRetFunction.BlockOk terminatorInMiddleBlock := by
-  simp [addThenRetFunction, terminatorInMiddleBlock, Function.BlockOk,
-    Function.instr?, Function.InstrOk, InstrClass.IsOk, InstrClass.IsTerminator,
-    Function.validationCtx, Function.valTy?, Function.val?, addInstr, retInstr,
-    val0, val1, val2, val3, i32Const0, i32Const1, Val.ty, Const.ty, Ty.IsOk,
-    Ty.IsInt]
+example : ¬ terminatorInMiddleBlock.IsOk addThenRetFunction := by
+  simp [addThenRetFunction, terminatorInMiddleBlock]
 
 end VirTest
