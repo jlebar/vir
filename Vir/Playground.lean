@@ -29,7 +29,50 @@ def Ty.IsInt (t : Ty) : Prop :=
   | .int _ => True
   | _ => False
 
-inductive ICmpPred where
+class InstrClass (Instr : Type) where
+  ty : Instr → Ty
+  IsTerminator: Instr → Prop
+  IsOk : Instr → Function → Prop
+
+inductive BinInstrKind where
+  | add
+  | sub
+  | mul
+  | and
+  | or
+  | xor
+  | shl
+  | lshr
+  | ashr
+  deriving DecidableEq, Repr
+
+structure BinInstr where
+  ty : Ty
+  kind: BinInstrKind
+  lhs : ValId
+  rhs : ValId
+
+  -- nuw and nsw are only valid on add, sub, mul, and shl.
+  nuw : Bool := false
+  nsw : Bool := false
+  -- Only valid on lshr and ashr.
+  exact : Bool := false
+  -- Only valid on `or`.
+  disjoint : Bool := false
+
+  deriving Repr
+
+instance : InstrClass BinInstr where
+  ty := fun instr => instr.ty
+  IsTerminator := fun _ => False
+  -- TODO: Check nuw, nsw, exact, and disjoint.
+  IsOk := fun instr f =>
+    instr.ty.IsOk ∧
+    instr.ty.IsInt ∧
+    f.ValHasTy instr.lhs instr.ty ∧
+    f.ValHasTy instr.rhs instr.ty
+
+inductive ICmpInstr.Pred where
   | eq
   | ne
   | ugt
@@ -42,40 +85,45 @@ inductive ICmpPred where
   | sle
   deriving DecidableEq, Repr
 
-/-
-Note that we don't need to specify a `ty` for icmp; it can be inferred from the
-operands.  You might realize, this implies that we don't need a `ty` for `add`
-or most other instructions either.  And that's true, we don't need it.  But then
-in order to compute the type of any particular instruction, we'd need to walk
-its full dependency chain.  So we keep the return type of each instr, as an
-optimization.
--/
+structure ICmpInstr where
+  pred: ICmpInstr.Pred
+  lhs : ValId
+  rhs : ValId
+  -- TODO: Is samesign only allowed for signed comparisons?
+  samesign: Bool := false
+  deriving Repr
+
+instance : InstrClass ICmpInstr where
+  ty := fun instr => Ty.i1
+  IsTerminator := fun _ => False
+  -- TODO: Check samesign.
+  IsOk := fun instr f =>
+    ∃ ty : Ty, ty.IsOk ∧ ty.IsInt ∧ f.valTy? instr.lhs = ty ∧ f.valTy? instr.rhs = ty
+
+structure BrInstr where
+  target : BlockId
+  deriving Repr
+
+structure SwitchInstr where
+  value : ValId
+  defaultTarget : BlockId
+  targets : Array (ValId × BlockId)
+  deriving Repr
+
+structure RetInstr where
+  value : ValId
+  deriving Repr
+
 inductive Instr where
-  | add (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
-  | sub (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
-  | mul (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
-  | and (ty : Ty) (lhs rhs : ValId)
-  | or (ty : Ty) (lhs rhs : ValId) (disjoint : Bool)
-  | xor (ty : Ty) (lhs rhs : ValId)
-  | shl (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
-  | lshr (ty : Ty) (lhs rhs : ValId) (exact : Bool)
-  | ashr (ty : Ty) (lhs rhs : ValId) (exact : Bool)
-  | icmp (pred: ICmpPred) (lhs rhs : ValId) (samesign: Bool)
-  | br (target : BlockId)
-  | switch (value : ValId) (defaultTarget : BlockId) (targets : Array (ValId × BlockId))
-  | ret (value : ValId)
+  | bin (instr : BinInstr)
+  | icmp (instr : ICmpInstr)
+  | br (instr : BrInstr)
+  | switch (instr : SwitchInstr)
+  | ret (instr : RetInstr)
   deriving Repr
 
 def Instr.ty : Instr → Ty
-  | .add ty .. => ty
-  | .sub ty .. => ty
-  | .mul ty .. => ty
-  | .and ty .. => ty
-  | .or ty .. => ty
-  | .xor ty .. => ty
-  | .shl ty .. => ty
-  | .lshr ty .. => ty
-  | .ashr ty .. => ty
+  | .bin (instr) .. => instr.ty
   | .icmp .. => Ty.i1
   | .br .. => .void
   | .switch .. => .void
@@ -155,25 +203,17 @@ def ValHasTy (f: Function) (id: ValId) (ty: Ty) : Prop :=
 
 def InstrOk (f: Function) (instr: Instr) : Prop :=
   match instr with
-  | .add ty lhs rhs ..
-  | .sub ty lhs rhs ..
-  | .mul ty lhs rhs ..
-  | .and ty lhs rhs
-  | .or ty lhs rhs ..
-  | .xor ty lhs rhs ..
-  | .shl ty lhs rhs ..
-  | .lshr ty lhs rhs ..
-  | .ashr ty lhs rhs .. => ty.IsOk ∧ ty.IsInt ∧ f.ValHasTy lhs ty ∧ f.ValHasTy rhs ty
-  | .icmp _ lhs rhs .. => ∃ ty : Ty, ty.IsOk ∧ ty.IsInt ∧ f.valTy? lhs = ty ∧ f.valTy? rhs = ty
-  | .br target => f.BlockIdOk target
-  | .switch value defaultTarget targets =>
+  | .bin (instr) .. => instr.IsOk f
+  | .icmp (instr) .. => instr.IsOk f
+  | .br (target := target) => f.BlockIdOk target
+  | .switch (value := value) (defaultTarget := defaultTarget) (targets := targets) =>
       let valTy : Option Ty := f.valTy? value
       (∃ ty : Ty, ty = valTy ∧ ty.IsOk ∧ ty.IsInt) ∧
       f.BlockIdOk defaultTarget ∧
       (∀ pair ∈ targets,
        let (value, target) := pair
        f.valTy? value = valTy ∧ f.BlockIdOk target)
-  | .ret value =>
+  | .ret (value := value) =>
     ∃ ty : Ty,
       ty = f.valTy? value ∧
       ty = f.returnTy ∧
