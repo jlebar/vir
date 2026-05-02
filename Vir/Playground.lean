@@ -50,7 +50,7 @@ in order to compute the type of any particular instruction, we'd need to walk
 its full dependency chain.  So we keep the return type of each instr, as an
 optimization.
 -/
-inductive Inst where
+inductive Instr where
   | add (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
   | sub (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
   | mul (ty : Ty) (lhs rhs : ValId) (nuw nsw : Bool)
@@ -66,7 +66,7 @@ inductive Inst where
   | ret (value : ValId)
   deriving Repr
 
-def Inst.ty : Inst → Ty
+def Instr.ty : Instr → Ty
   | .add ty .. => ty
   | .sub ty .. => ty
   | .mul ty .. => ty
@@ -81,7 +81,7 @@ def Inst.ty : Inst → Ty
   | .switch .. => .void
   | .ret .. => .void
 
-def Inst.IsTerminator : Inst → Prop
+def Instr.IsTerminator : Instr → Prop
   | .br ..
   | .switch ..
   | .ret .. => True
@@ -102,18 +102,18 @@ def Const.ty : Const → Ty
 
 structure Block where
   name : Option String
-  -- All Val's must be Inst's.
-  insts : Array ValId
+  -- All Val's must be Instr's.
+  instrs : Array ValId
   deriving Repr
 
 inductive Val where
   | const (c : Const)
-  | inst (i: Inst)
+  | instr (i: Instr)
   deriving Repr
 
 def Val.ty : Val → Ty
   | .const c => c.ty
-  | .inst i => i.ty
+  | .instr i => i.ty
 
 def Val.void : Val := .const Const.void
 
@@ -134,9 +134,9 @@ def block? (f: Function) (id: BlockId) : Option Block :=
 def val? (f: Function) (id: ValId) : Option Val :=
   f.vals.getD id.toNat (Option.none)
 
-def inst? (f: Function) (id: ValId) : Option Inst :=
+def instr? (f: Function) (id: ValId) : Option Instr :=
   match f.val? id with
-  | some (Val.inst i) => some i
+  | some (Val.instr i) => some i
   | _ => none
 
 def valTy? (f: Function) (id: ValId) : Option Ty :=
@@ -153,8 +153,8 @@ def ValHasTy (f: Function) (id: ValId) (ty: Ty) : Prop :=
   | some val => val.ty = ty
   | none => False
 
-def InstOk (f: Function) (inst: Inst) : Prop :=
-  match inst with
+def InstrOk (f: Function) (instr: Instr) : Prop :=
+  match instr with
   | .add ty lhs rhs ..
   | .sub ty lhs rhs ..
   | .mul ty lhs rhs ..
@@ -179,15 +179,13 @@ def InstOk (f: Function) (inst: Inst) : Prop :=
       ty = f.returnTy ∧
       (ty = Ty.void → f.val? value = Val.void)
 
--- TODO: Rename Inst to Instr.
-
 def BlockOk (f: Function) (block: Block) : Prop :=
   let res : Option Prop := do
-    let insts : List Inst ← block.insts.toList.mapM f.inst?
-    let rest : List Inst := insts.dropLast
-    let terminator : Inst ← insts.getLast?
-    (∀ inst ∈ insts, f.InstOk inst) ∧
-    (∀ inst ∈ rest, ¬ inst.IsTerminator) ∧
+    let instrs : List Instr ← block.instrs.toList.mapM f.instr?
+    let rest : List Instr := instrs.dropLast
+    let terminator : Instr ← instrs.getLast?
+    (∀ instr ∈ instrs, f.InstrOk instr) ∧
+    (∀ instr ∈ rest, ¬ instr.IsTerminator) ∧
     terminator.IsTerminator
 
   ∃ ok, res = some ok ∧ ok
