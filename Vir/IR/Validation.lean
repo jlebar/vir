@@ -50,6 +50,7 @@ end Function
 def Val.IsOk (val : Val) (f : Function) : Prop :=
   match val with
   | .const c => c.IsOk
+  | .param index ty => f.paramTys[index]? = some ty ∧ ty.IsOk
   | .instr i => i.IsOk f.validationCtx
 
 def Block.IsOk (block : Block) (f : Function) : Prop :=

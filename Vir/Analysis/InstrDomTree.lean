@@ -94,6 +94,7 @@ def dominates (tree : InstrDomTree) (defId use : ValId) : Bool :=
 def valDominatesInstrUse (tree : InstrDomTree) (operand use : ValId) : Bool :=
   match tree.function.val? operand with
   | some (.const _) => true
+  | some (.param _ _) => true
   | some (.instr _) => tree.dominates operand use
   | none => false
 

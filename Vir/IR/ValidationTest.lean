@@ -14,6 +14,8 @@ def val4 : ValId := ⟨4⟩
 
 def i32Const0 : Val := .const (.int (0#32))
 def i32Const1 : Val := .const (.int (1#32))
+def i32Param0 : Val := .param 0 Ty.i32
+def i64Param0 : Val := .param 0 Ty.i64
 def voidPoison : Val := .const (.poison Ty.void)
 
 def retInstr (value : ValId) : Instr :=
@@ -50,7 +52,7 @@ attribute [local simp]
   Instr.IsOk Instr.withPayload InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
   Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
   retInstr addInstr addI32Instr brInstr addI32Payload val0 val1 val2 val3 val4
-  i32Const0 i32Const1 voidPoison Val.void
+  i32Const0 i32Const1 i32Param0 i64Param0 voidPoison Val.void
 
 def returnI32Function : Function :=
   { paramTys := []
@@ -90,6 +92,49 @@ example : ¬ (retInstr val0).IsOk returnVoidWithPoisonFunction.validationCtx := 
 
 example : ¬ Const.IsOk (.poison Ty.void) := by
   simp
+
+def returnI32ParamFunction : Function :=
+  { paramTys := [Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[some i32Param0] }
+
+example : i32Param0.IsOk returnI32ParamFunction := by
+  simp [returnI32ParamFunction]
+
+example : (retInstr val0).IsOk returnI32ParamFunction.validationCtx := by
+  simp [returnI32ParamFunction]
+
+example :
+    returnI32ParamFunction.IsOk
+      (InstrDomTree.buildFromFunction returnI32ParamFunction) := by
+  simp [returnI32ParamFunction]
+
+def returnI32WithI64ParamFunction : Function :=
+  { paramTys := [Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[some i64Param0] }
+
+example : ¬ i64Param0.IsOk returnI32WithI64ParamFunction := by
+  simp [returnI32WithI64ParamFunction]
+
+example : ¬ (retInstr val0).IsOk returnI32WithI64ParamFunction.validationCtx := by
+  simp [returnI32WithI64ParamFunction]
+
+def invalidParamValueFunction : Function :=
+  { paramTys := [Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[some (.param 1 Ty.i32)] }
+
+example : ¬ (Val.param 1 Ty.i32).IsOk invalidParamValueFunction := by
+  simp [invalidParamValueFunction]
+
+example :
+    ¬ invalidParamValueFunction.IsOk
+      (InstrDomTree.buildFromFunction invalidParamValueFunction) := by
+  simp [invalidParamValueFunction]
 
 def addI32Function : Function :=
   { paramTys := []
@@ -212,6 +257,26 @@ def nonDominatingOperandFunction : Function :=
 example :
     nonDominatingOperandFunction.operandsDominateUses
       (InstrDomTree.buildFromFunction nonDominatingOperandFunction) = false := by
+  native_decide
+
+def paramDominatingOperandFunction : Function :=
+  { paramTys := [Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[
+      some { name := none, instrs := #[val2, val3] },
+      some { name := none, instrs := #[val4] }
+    ]
+    vals := #[
+      some i32Param0,
+      some i32Const1,
+      some (.instr (addI32Instr val0 val1)),
+      some (.instr (brInstr ⟨1⟩)),
+      some (.instr (retInstr val2))
+    ] }
+
+example :
+    paramDominatingOperandFunction.operandsDominateUses
+      (InstrDomTree.buildFromFunction paramDominatingOperandFunction) = true := by
   native_decide
 
 end VirTest
