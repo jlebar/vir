@@ -1,5 +1,5 @@
-import Vir.Ids
-import Vir.Ty
+import Vir.IR.Ids
+import Vir.IR.Ty
 
 /-!
 Core instruction data.

@@ -1,4 +1,4 @@
-import Vir.InstrClass
+import Vir.IR.InstrClass
 
 /-!
 Specific instruction types in Vir.

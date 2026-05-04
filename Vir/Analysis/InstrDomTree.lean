@@ -1,4 +1,4 @@
-import Vir.DomTree
+import Vir.Analysis.DomTree
 
 /-!
 Instruction-level dominance analysis built on top of a block dominator tree.

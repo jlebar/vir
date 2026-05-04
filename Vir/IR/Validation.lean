@@ -1,4 +1,4 @@
-import Vir.InstrDomTree
+import Vir.Analysis.InstrDomTree
 
 /-!
 Aggregate validation predicates for values, blocks, and functions.

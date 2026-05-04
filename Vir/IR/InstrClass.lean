@@ -1,4 +1,4 @@
-import Vir.ValidationCtx
+import Vir.IR.ValidationCtx
 
 /-!
 Shared instruction API.

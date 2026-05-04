@@ -1,4 +1,4 @@
-import Vir.Ty
+import Vir.IR.Ty
 
 /-!
 Constants in Vir.

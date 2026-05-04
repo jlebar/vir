@@ -1,4 +1,4 @@
-import Vir.Instrs
+import Vir.IR.Instrs
 
 /-!
 The generic instruction type in Vir.

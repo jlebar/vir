@@ -1,19 +1,7 @@
-import Vir.Ty
-import Vir.Ids
-import Vir.InstrCore
-import Vir.ValidationCtx
-import Vir.InstrClass
-import Vir.Instrs
-import Vir.Instr
-import Vir.Const
-import Vir.Val
-import Vir.Block
-import Vir.Function
+import Vir.IR
 import Vir.FixedPoint
 import Vir.FixedPoint.FiniteMeasure
-import Vir.DomTree
-import Vir.InstrDomTree
-import Vir.Validation
+import Vir.Analysis
 
 /-!
 # `Vir`

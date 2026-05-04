@@ -1,5 +1,5 @@
-import Vir.Const
-import Vir.InstrCore
+import Vir.IR.Const
+import Vir.IR.InstrCore
 
 /-!
 Function value-table entries.

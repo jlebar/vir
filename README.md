@@ -17,20 +17,12 @@ The current milestone is a validation-focused IR skeleton:
 
 ## Layout
 
-- `Vir.Ty`: IR types and basic type predicates
-- `Vir.Id`: value and block ID wrappers
-- `Vir.InstrCore`: core instruction data
-- `Vir.ValidationCtx`: abstract value/block lookup context consumed by instruction validation
-- `Vir.InstrClass`: shared instruction API
-- `Vir.Instrs`: concrete instruction payload structures and their invariants
-- `Vir.Instr`: aggregate instruction type and forwarding instance
-- `Vir.Const`: constants and constant validation
-- `Vir.Val`: function value-table entries
-- `Vir.Block`: basic block container
-- `Vir.Function`: function tables, lookups, and CFG construction
-- `Vir.DomTree`: block-level dominator analysis
-- `Vir.InstrDomTree`: instruction-level dominance analysis
-- `Vir.Validation`: aggregate validation predicates
+- `Vir.IR.*`: IR types, IDs, constants, values, blocks, instructions, functions,
+  and aggregate validation predicates
+- `Vir.Analysis.DomTree`: block-level dominator analysis
+- `Vir.Analysis.InstrDomTree`: instruction-level dominance analysis
+- `Vir.Data.*`: reusable data structures and data-oriented proof helpers
+- `Vir.FixedPoint.*`: reusable terminating fixed-point recursion helpers
 
 ## Development notes
 

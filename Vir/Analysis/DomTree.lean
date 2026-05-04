@@ -1,4 +1,4 @@
-import Vir.Function
+import Vir.IR.Function
 import Vir.FixedPoint.FiniteMeasure
 import Std.Data.ExtTreeSet
 

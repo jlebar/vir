@@ -1,5 +1,5 @@
-import Vir.Block
-import Vir.Val
+import Vir.IR.Block
+import Vir.IR.Val
 
 /-!
 Abstract context used by instruction-local validation rules.

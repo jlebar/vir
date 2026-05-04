@@ -9,9 +9,8 @@ lean_lib Vir
 @[test_driver]
 lean_lib VirTests where
   roots := #[
-    `Vir.PlaygroundTest,
-    `Vir.DominatorTreeTest,
-    `Vir.ValidationTest
+    `Vir.Analysis.DomTreeTest,
+    `Vir.IR.ValidationTest
   ]
 
 @[default_target]

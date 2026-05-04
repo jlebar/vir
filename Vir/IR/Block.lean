@@ -1,4 +1,4 @@
-import Vir.Ids
+import Vir.IR.Ids
 
 /-!
 Basic blocks.

@@ -1,6 +1,6 @@
-import Vir.Block
-import Vir.Instr
-import Vir.Val
+import Vir.IR.Block
+import Vir.IR.Instr
+import Vir.IR.Val
 import Vir.Data.Digraph
 
 /-!
