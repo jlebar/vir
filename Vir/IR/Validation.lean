@@ -67,6 +67,7 @@ def Block.IsOk (block : Block) (f : Function) : Prop :=
 def Function.IsOk (f : Function) (instrDomTree : InstrDomTree) : Prop :=
   f.returnTy.IsOk ∧
   (∀ ty ∈ f.paramTys, ty.IsOk) ∧
+  f.namesOk ∧
   instrDomTree.function = f ∧
   instrDomTree.domTree.cfg = f.cfg ∧
   -- Vals that are `none` represent deleted values; we don't need to check them.

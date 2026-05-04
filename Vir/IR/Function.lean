@@ -10,7 +10,9 @@ Functions and whole-function lookup helpers.
 namespace Vir
 
 structure Function where
+  name : Option String := none
   paramTys : List Ty
+  paramNames : List (Option String) := []
   returnTy : Ty
   -- We use `Option` here so that you can delete a value or block without
   -- reindexing.
@@ -30,6 +32,43 @@ def instr? (f : Function) (id : ValId) : Option Instr :=
   match f.val? id with
   | some (.instr i) => some i
   | _ => none
+
+def paramName? (f : Function) (index : Nat) : Option String :=
+  match f.paramNames[index]? with
+  | some name? => name?
+  | none => none
+
+def instrName? (f : Function) (id : ValId) : Option String :=
+  match f.instr? id with
+  | some instr => instr.name?
+  | none => none
+
+def explicitParamNames (f : Function) : List String :=
+  f.paramNames.filterMap id
+
+def explicitInstrNames (f : Function) : List String :=
+  f.vals.toList.filterMap fun val? =>
+    match val? with
+    | some (.instr instr) => instr.name?
+    | _ => none
+
+def explicitValNames (f : Function) : List String :=
+  f.explicitParamNames ++ f.explicitInstrNames
+
+def firstDuplicateName? : List String → Option String
+  | [] => none
+  | name :: rest =>
+      if rest.contains name then
+        some name
+      else
+        firstDuplicateName? rest
+
+def explicitValNamesUnique (f : Function) : Prop :=
+  firstDuplicateName? f.explicitValNames = none
+
+def namesOk (f : Function) : Prop :=
+  f.paramNames.length ≤ f.paramTys.length ∧
+  f.explicitValNamesUnique
 
 def validationCtx (f : Function) : ValidationCtx :=
   { val? := f.val?

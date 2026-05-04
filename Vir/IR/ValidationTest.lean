@@ -35,6 +35,9 @@ def addI32Payload : BinInstr :=
 
 attribute [local simp]
   Function.IsOk Block.IsOk Val.IsOk
+  Function.namesOk
+  Function.explicitValNamesUnique Function.explicitValNames
+  Function.explicitParamNames Function.explicitInstrNames Function.firstDuplicateName?
   Function.instr? Function.validationCtx
   Function.val? Function.block?
   Function.entryBlock Function.blockIds
@@ -50,7 +53,8 @@ attribute [local simp]
   Data.Digraph.fromOutEdgesFn Data.Digraph.insertNode Data.Digraph.insertEdge
   Data.Digraph.empty Data.Digraph.outEdges Data.Digraph.inEdges
   Instr.IsOk Instr.withPayload InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
-  Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
+  Instr.name? Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
+  InstrClass.name?
   retInstr addInstr addI32Instr brInstr addI32Payload val0 val1 val2 val3 val4
   i32Const0 i32Const1 i32Param0 i64Param0 voidPoison Val.void
 
@@ -156,6 +160,34 @@ example : (Instr.bin addI32Payload).IsOk addI32Function.validationCtx := by
 
 example : InstrClass.opers (Instr.bin addI32Payload) = [val0, val1] := by
   rfl
+
+def namedNonVoidInstrFunction : Function :=
+  { paramTys := [Ty.i32]
+    paramNames := [some "x"]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[
+      some i32Param0,
+      some i32Const1,
+      some (.instr (.bin { name := some "sum", kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }))
+    ] }
+
+example : namedNonVoidInstrFunction.namesOk := by
+  simp [namedNonVoidInstrFunction]
+
+def duplicateValNameFunction : Function :=
+  { paramTys := [Ty.i32]
+    paramNames := [some "x"]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[
+      some i32Param0,
+      some i32Const1,
+      some (.instr (.bin { name := some "x", kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }))
+    ] }
+
+example : ¬ duplicateValNameFunction.namesOk := by
+  simp [duplicateValNameFunction]
 
 def returnI32Block : Block :=
   { name := none

@@ -7,6 +7,7 @@ Specific instruction types in Vir.
 namespace Vir
 
 instance : InstrClass BinInstr where
+  name? := fun instr => instr.name
   ty := fun instr => instr.ty
   opers := fun instr => [instr.lhs, instr.rhs]
   IsTerminator := fun _ => False
@@ -18,6 +19,7 @@ instance : InstrClass BinInstr where
     ctx.valTy? instr.rhs = some instr.ty
 
 instance : InstrClass ICmpInstr where
+  name? := fun instr => instr.name
   ty := fun _ => Ty.i1
   opers := fun instr => [instr.lhs, instr.rhs]
   IsTerminator := fun _ => False
@@ -28,12 +30,14 @@ instance : InstrClass ICmpInstr where
       ctx.valTy? instr.rhs = some ty
 
 instance : InstrClass BrInstr where
+  name? := fun _ => none
   ty := fun _ => Ty.void
   opers := fun _ => []
   IsTerminator := fun _ => True
   IsOkImpl := fun instr ctx => ctx.blockIdOk instr.target
 
 instance : InstrClass SwitchInstr where
+  name? := fun _ => none
   ty := fun _ => Ty.void
   opers := fun instr => instr.value :: instr.targets.toList.map (fun pair => pair.1)
   IsTerminator := fun _ => True
@@ -46,6 +50,7 @@ instance : InstrClass SwitchInstr where
      ctx.valTy? value = valTy ∧ ctx.blockIdOk target)
 
 instance : InstrClass RetInstr where
+  name? := fun _ => none
   ty := fun _ => Ty.void
   opers := fun instr => [instr.value]
   IsTerminator := fun _ => True

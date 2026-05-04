@@ -18,6 +18,7 @@ fn (%x : i32, %y : i32) -> i32 {
 
 def addFunction : Function :=
   { paramTys := [Ty.i32, Ty.i32]
+    paramNames := [some "x", some "y"]
     returnTy := Ty.i32
     blocks := #[
       some { name := some "entry", instrs := #[⟨3⟩, ⟨4⟩] }
@@ -27,6 +28,7 @@ def addFunction : Function :=
       some (.param 1 Ty.i32),
       some (.const (.int (0#32))),
       some (.instr (.bin {
+        name := some "sum",
         ty := Ty.i32,
         kind := .add,
         lhs := ⟨0⟩,
@@ -39,6 +41,41 @@ example :
     reprEq addText.toFunction (Except.ok addFunction) = true := by
   native_decide
 
+def namedFunctionText : TextIR.Function := [vir|
+fn @meaning (%input : i32) -> i32 {
+  ^entry:
+    %result = add i32 %input, i32 1;
+    ret %result;
+}
+|]
+
+example :
+    (match namedFunctionText.toFunction with
+    | .ok f =>
+        f.name == some "meaning" &&
+        f.paramName? 0 == some "input" &&
+        f.instrName? ⟨2⟩ == some "result" &&
+        f.instrName? ⟨3⟩ == none
+    | .error _ => false) = true := by
+  native_decide
+
+def expectedNamedFunctionText : String :=
+  "[vir|\n" ++
+  "fn @meaning (%input : i32) -> i32 {\n" ++
+  "^bb0:\n" ++
+  "    %result = add i32 %input, i32 1;\n" ++
+  "    ret %result;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    (match (do
+      let f ← namedFunctionText.toFunction
+      TextIR.Function.toTextFromFunction f) with
+    | .ok text => text == expectedNamedFunctionText
+    | .error _ => false) = true := by
+  native_decide
+
 def nestedText : TextIR.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
@@ -48,6 +85,7 @@ fn (%x : i32, %y : i32) -> i32 {
 
 def nestedFunction : Function :=
   { paramTys := [Ty.i32, Ty.i32]
+    paramNames := [some "x", some "y"]
     returnTy := Ty.i32
     blocks := #[
       some { name := some "entry", instrs := #[⟨3⟩, ⟨5⟩, ⟨6⟩, ⟨7⟩] }
@@ -332,14 +370,14 @@ example :
 
 def expectedFlaggedText : String :=
   "[vir|\n" ++
-  "fn (%arg0 : i32, %arg1 : i32) -> i1 {\n" ++
+  "fn (%x : i32, %y : i32) -> i1 {\n" ++
   "^bb0:\n" ++
-  "    flagged %v2 = add nuw nsw i32 %arg0, %arg1;\n" ++
-  "    flagged %v4 = or disjoint i32 %v2, i32 1;\n" ++
-  "    flagged %v6 = lshr exact i32 %v4, i32 1;\n" ++
-  "    flagged %v8 = ashr exact i32 %v6, i32 1;\n" ++
-  "    flagged %v9 = icmp samesign sgt i32 %v8, %arg0;\n" ++
-  "    ret %v9;\n" ++
+  "    flagged %vadd = add nuw nsw i32 %x, %y;\n" ++
+  "    flagged %vor = or disjoint i32 %vadd, i32 1;\n" ++
+  "    flagged %vlshr = lshr exact i32 %vor, i32 1;\n" ++
+  "    flagged %vashr = ashr exact i32 %vlshr, i32 1;\n" ++
+  "    flagged %cmp = icmp samesign sgt i32 %vashr, %x;\n" ++
+  "    ret %cmp;\n" ++
   "}\n" ++
   "|]"
 
@@ -353,6 +391,7 @@ example :
 
 def canonicalAddFunction : Function :=
   { addFunction with
+    paramNames := [some "x", some "y"]
     blocks := #[
       some { name := some "bb0", instrs := #[⟨3⟩, ⟨4⟩] }
     ] }
@@ -365,10 +404,10 @@ example :
 
 def expectedCanonicalText : String :=
   "[vir|\n" ++
-  "fn (%arg0 : i32, %arg1 : i32) -> i32 {\n" ++
+  "fn (%x : i32, %y : i32) -> i32 {\n" ++
   "^bb0:\n" ++
-  "    %v3 = add i32 %arg0, i32 0;\n" ++
-  "    ret %v3;\n" ++
+  "    %sum = add i32 %x, i32 0;\n" ++
+  "    ret %sum;\n" ++
   "}\n" ++
   "|]"
 

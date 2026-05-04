@@ -22,6 +22,7 @@ inductive BinInstrKind where
   deriving DecidableEq, Repr
 
 structure BinInstr where
+  name : Option String := none
   ty : Ty
   kind : BinInstrKind
   lhs : ValId
@@ -55,6 +56,7 @@ inductive Pred where
 end ICmpInstr
 
 structure ICmpInstr where
+  name : Option String := none
   pred : ICmpInstr.Pred
   lhs : ValId
   rhs : ValId

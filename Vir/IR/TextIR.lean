@@ -80,6 +80,7 @@ structure Block where
   deriving Repr, DecidableEq
 
 structure Function where
+  name : Option String := none
   params : List Param
   returnTy : Ty
   consts : List ConstDecl
@@ -185,10 +186,11 @@ def addConstDecls :
       let (_, state) ← state.addVal (some decl.name) (.const decl.value)
       addConstDecls state rest
 
-def Expr.toIR (expr : Expr) (lhs rhs : ValId) : Vir.Instr :=
+def Expr.toIR (expr : Expr) (name? : Option ValName) (lhs rhs : ValId) : Vir.Instr :=
   match expr with
   | .bin kind ty _ _ flags =>
       .bin {
+        name := name?,
         ty, kind, lhs, rhs,
         nuw := flags.nuw,
         nsw := flags.nsw,
@@ -196,7 +198,7 @@ def Expr.toIR (expr : Expr) (lhs rhs : ValId) : Vir.Instr :=
         disjoint := flags.disjoint
       }
   | .icmp pred _ _ _ flags =>
-      .icmp { pred, lhs, rhs, samesign := flags.samesign }
+      .icmp { name := name?, pred, lhs, rhs, samesign := flags.samesign }
 
 mutual
 
@@ -215,12 +217,7 @@ def addExprVal
     (blockName : BlockName) (state : LowerState)
     (name? : Option ValName) (instr : Vir.Instr) :
     Except Error (ValId × LowerState) :=
-  let (name?, state) :=
-    match name? with
-    | some name => (some name, state)
-    | none =>
-        let (name, state) := state.freshAnon blockName
-        (some name, state)
+  let _ := blockName
   state.addVal name? (.instr instr)
 
 mutual
@@ -251,13 +248,13 @@ def Expr.lowerWithFuel
           let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
           let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
           let instr := Expr.bin kind ty lhsOperand rhsOperand flags
-          let (id, state) ← addExprVal blockName state name? (instr.toIR lhs rhs)
+          let (id, state) ← addExprVal blockName state name? (instr.toIR name? lhs rhs)
           pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
       | .icmp pred ty lhsOperand rhsOperand flags => do
           let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
           let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
           let instr := Expr.icmp pred ty lhsOperand rhsOperand flags
-          let (id, state) ← addExprVal blockName state name? (instr.toIR lhs rhs)
+          let (id, state) ← addExprVal blockName state name? (instr.toIR name? lhs rhs)
           pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
 
 end
@@ -338,7 +335,9 @@ def Function.toIR (f : Function) : Except Error Vir.Function := do
   let state ← addConstDecls state f.consts
   let (state, blocks) ← lowerBlocks blockEnv state f.blocks
   pure {
+    name := f.name
     paramTys := f.params.map Param.ty
+    paramNames := f.params.map fun param => some param.name
     returnTy := f.returnTy
     blocks := blocks.toArray
     vals := state.vals.map some |>.toArray
@@ -350,10 +349,10 @@ def Function.toFunction (f : Function) : Except Error Vir.Function :=
 def idName (namePrefix : String) (id : Nat) : String :=
   s!"{namePrefix}{id}"
 
-def paramName (index : Nat) : ValName :=
+def fallbackParamName (index : Nat) : ValName :=
   idName "arg" index
 
-def instrName (id : ValId) : ValName :=
+def fallbackInstrName (id : ValId) : ValName :=
   idName "v" id.toNat
 
 def blockName (id : BlockId) : BlockName :=
@@ -373,9 +372,15 @@ def indexedFrom (next : Nat) : List α → List (Nat × α)
 
 def Function.valNameFor (f : Vir.Function) (id : ValId) : ValName :=
   match f.val? id with
-  | some (.param index _) => paramName index
-  | some (.instr _) => instrName id
-  | _ => instrName id
+  | some (.param index _) =>
+      match f.paramName? index with
+      | some name => name
+      | none => fallbackParamName index
+  | some (.instr _) =>
+      match f.instrName? id with
+      | some name => name
+      | none => fallbackInstrName id
+  | _ => fallbackInstrName id
 
 def Function.valTyFor (f : Vir.Function) (id : ValId) : Ty :=
   match f.val? id with
@@ -395,7 +400,7 @@ def Instr.fromIR
     TextIR.Instr :=
   match instr with
   | .bin instr =>
-      .assign (instrName id) <|
+      .assign (Function.valNameFor f id) <|
         .bin instr.kind instr.ty
           (Function.operandFor f instr.lhs) (Function.operandFor f instr.rhs)
           {
@@ -405,19 +410,19 @@ def Instr.fromIR
             disjoint := instr.disjoint
           }
   | .icmp instr =>
-      .assign (instrName id) <|
+      .assign (Function.valNameFor f id) <|
         .icmp instr.pred (Function.valTyFor f instr.lhs)
           (Function.operandFor f instr.lhs) (Function.operandFor f instr.rhs)
           { samesign := instr.samesign }
   | .br instr =>
-      .br (instrName id) (Function.blockNameFor instr.target)
+      .br (fallbackInstrName id) (Function.blockNameFor instr.target)
   | .switch instr =>
-      .switch (instrName id) (Function.operandFor f instr.value)
+      .switch (fallbackInstrName id) (Function.operandFor f instr.value)
         (Function.blockNameFor instr.defaultTarget)
         (instr.targets.toList.map fun pair =>
           (Function.operandFor f pair.1, Function.blockNameFor pair.2))
   | .ret instr =>
-      .ret (instrName id) (Function.operandFor f instr.value)
+      .ret (fallbackInstrName id) (Function.operandFor f instr.value)
 
 def Block.fromIR
     (f : Vir.Function) (id : BlockId) (block : Vir.Block) :
@@ -430,10 +435,10 @@ def Block.fromIR
 
 def Function.fromIR (f : Vir.Function) : Except Error TextIR.Function := do
   let params := indexedFrom 0 f.paramTys |>.map fun entry =>
-    { name := paramName entry.1, ty := entry.2 }
+    { name := f.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 }
   let blocks ← indexedSomes f.blocks |>.mapM fun entry =>
     Block.fromIR f ⟨entry.1⟩ entry.2
-  pure { params, returnTy := f.returnTy, consts := [], blocks }
+  pure { name := f.name, params, returnTy := f.returnTy, consts := [], blocks }
 
 def Function.fromFunction (f : Vir.Function) : Except Error TextIR.Function :=
   Function.fromIR f
@@ -551,7 +556,8 @@ def Param.toText (param : Param) : String :=
 
 def Function.toText (f : Function) : String :=
   "[vir|\n" ++
-  "fn (" ++ join ", " (f.params.map Param.toText) ++ ") -> " ++
+  "fn" ++ (match f.name with | none => "" | some name => s!" @{name}") ++
+  " (" ++ join ", " (f.params.map Param.toText) ++ ") -> " ++
   tyToText f.returnTy ++ " {\n" ++
   join "\n" (f.consts.map fun decl => "  " ++ constDeclToText decl) ++
   (if f.consts.isEmpty then "" else "\n") ++
@@ -575,6 +581,9 @@ syntax "%" ident : vir_val
 
 declare_syntax_cat vir_block_ref
 syntax "^" ident : vir_block_ref
+
+declare_syntax_cat vir_function_name
+syntax "@" ident : vir_function_name
 
 declare_syntax_cat vir_param
 syntax vir_val ":" vir_ty : vir_param
@@ -647,6 +656,7 @@ declare_syntax_cat vir_block
 syntax vir_block_ref ":" vir_stmt_line* : vir_block
 
 syntax "[vir|" "fn" "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
+syntax "[vir|" "fn" vir_function_name "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
 
 namespace Macro
 
@@ -665,6 +675,10 @@ def valNameFrom : Syntax → MacroM String
 def blockNameFrom : Syntax → MacroM String
   | `(vir_block_ref| ^$id:ident) => pure id.getId.toString
   | stx => Macro.throwErrorAt stx "expected block name"
+
+def functionNameFrom : Syntax → MacroM String
+  | `(vir_function_name| @$id:ident) => pure id.getId.toString
+  | stx => Macro.throwErrorAt stx "expected function name"
 
 def tyTermAndWidth : Syntax → MacroM (TSyntax `term × Option Nat)
   | `(vir_ty| void) => do pure (← `(Vir.Ty.void), none)
@@ -902,6 +916,23 @@ macro_rules
       let constTerms ← consts.mapM constDeclTerm
       let blockTerms ← blocks.mapM blockTerm
       `(({
+        name := none,
+        params := [$paramTerms,*],
+        returnTy := $returnTyTerm,
+        consts := [$constTerms,*],
+        blocks := [$blockTerms,*]
+      } : Vir.TextIR.Function))
+  | `([vir| fn $name:vir_function_name ( $params:vir_param,* ) -> $returnTy:vir_ty {
+        $consts:vir_const_decl*
+        $blocks:vir_block*
+      } |]) => do
+      let nameTerm := strTerm (← functionNameFrom name)
+      let paramTerms ← params.getElems.mapM paramTerm
+      let returnTyTerm ← tyTerm returnTy
+      let constTerms ← consts.mapM constDeclTerm
+      let blockTerms ← blocks.mapM blockTerm
+      `(({
+        name := some $nameTerm,
         params := [$paramTerms,*],
         returnTy := $returnTyTerm,
         consts := [$constTerms,*],

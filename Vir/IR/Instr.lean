@@ -25,7 +25,11 @@ def Instr.IsOk (instr : Instr) (ctx : ValidationCtx) : Prop :=
     ctx.valTy? op ≠ some Ty.void ∨ ctx.val? op = some (.const .void)) ∧
   instr.withPayload fun payload => InstrClass.IsOkImpl payload ctx
 
+def Instr.name? (instr : Instr) : Option String :=
+  instr.withPayload InstrClass.name?
+
 instance : InstrClass Instr where
+  name? := Instr.name?
   ty := Instr.ty
   opers := Instr.opers
   IsTerminator := fun instr => instr.withPayload InstrClass.IsTerminator
