@@ -10,6 +10,7 @@ import Vir.IR.Val
 import Vir.IR.Block
 import Vir.IR.Function
 import Vir.IR.Validation
+import Vir.IR.TextIR
 
 /-!
 Core IR syntax, value tables, and validation predicates.

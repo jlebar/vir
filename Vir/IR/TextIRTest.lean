@@ -1,0 +1,450 @@
+import Vir
+import Vir.IR.TextIR
+
+namespace VirTextIRTest
+
+open Vir
+
+def reprEq [Repr α] (left right : α) : Bool :=
+  (repr left).pretty == (repr right).pretty
+
+def addText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    %sum = add i32 %x, i32 0;
+    ret %sum;
+}
+|]
+
+def addFunction : Function :=
+  { paramTys := [Ty.i32, Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[
+      some { name := some "entry", instrs := #[⟨3⟩, ⟨4⟩] }
+    ]
+    vals := #[
+      some (.param 0 Ty.i32),
+      some (.param 1 Ty.i32),
+      some (.const (.int (0#32))),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .add,
+        lhs := ⟨0⟩,
+        rhs := ⟨2⟩
+      })),
+      some (.instr (.ret { value := ⟨3⟩ }))
+    ] }
+
+example :
+    reprEq addText.toFunction (Except.ok addFunction) = true := by
+  native_decide
+
+def nestedText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    ret (add i32 (mul i32 %x, i32 2), (sub i32 %y, i32 1));
+}
+|]
+
+def nestedFunction : Function :=
+  { paramTys := [Ty.i32, Ty.i32]
+    returnTy := Ty.i32
+    blocks := #[
+      some { name := some "entry", instrs := #[⟨3⟩, ⟨5⟩, ⟨6⟩, ⟨7⟩] }
+    ]
+    vals := #[
+      some (.param 0 Ty.i32),
+      some (.param 1 Ty.i32),
+      some (.const (.int (2#32))),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .mul,
+        lhs := ⟨0⟩,
+        rhs := ⟨2⟩
+      })),
+      some (.const (.int (1#32))),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .sub,
+        lhs := ⟨1⟩,
+        rhs := ⟨4⟩
+      })),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .add,
+        lhs := ⟨3⟩,
+        rhs := ⟨5⟩
+      })),
+      some (.instr (.ret { value := ⟨6⟩ }))
+    ] }
+
+example :
+    reprEq nestedText.toFunction (Except.ok nestedFunction) = true := by
+  native_decide
+
+def switchText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    %same = icmp eq i32 %x, %y;
+    switch i32 0, ^exit [i32 1 => ^exit];
+  ^exit:
+    ret i32 0;
+}
+|]
+
+example :
+    (match switchText.toFunction with
+    | .ok _ => true
+    | .error _ => false) = true := by
+  native_decide
+
+def comprehensiveText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    %vadd = add i32 %x, i32 1;
+    %vsub = sub i32 %vadd, i32 2;
+    %vmul = mul i32 %vsub, %y;
+    %vand = and i32 %vmul, i32 255;
+    %vor = or i32 %vand, i32 256;
+    %vxor = xor i32 %vor, poison i32;
+    %vshl = shl i32 %vxor, i32 1;
+    %vlshr = lshr i32 %vshl, i32 1;
+    %vashr = ashr i32 %vlshr, i32 1;
+    %cmp = icmp sgt i32 %vashr, (add i32 %x, i32 3);
+    switch %cmp, ^exit [i1 1 => ^exit];
+  ^exit:
+    ret (add i32 %vashr, i32 0);
+}
+|]
+
+def isBin
+    (f : Function) (id : Nat) (kind : BinInstrKind)
+    (hasNuw hasNsw hasExact hasDisjoint : Bool) : Bool :=
+  match f.instr? ⟨id⟩ with
+  | some (.bin instr) =>
+      decide (instr.kind = kind) &&
+      instr.nuw == hasNuw &&
+      instr.nsw == hasNsw &&
+      instr.exact == hasExact &&
+      instr.disjoint == hasDisjoint
+  | _ => false
+
+def isICmp (f : Function) (id : Nat) (pred : ICmpInstr.Pred) (hasSamesign : Bool) : Bool :=
+  match f.instr? ⟨id⟩ with
+  | some (.icmp instr) =>
+      decide (instr.pred = pred) && instr.samesign == hasSamesign
+  | _ => false
+
+def isConst (f : Function) (id : Nat) (value : Const) : Bool :=
+  match f.val? ⟨id⟩ with
+  | some (.const actual) => decide (actual = value)
+  | _ => false
+
+def comprehensiveOk (f : Function) : Bool :=
+  f.blocks.size == 2 && f.vals.size == 27
+
+example :
+    (match comprehensiveText.toFunction with
+    | .ok f => comprehensiveOk f
+    | .error _ => false) = true := by
+  native_decide
+
+def flaggedText : TextIR.Function :=
+  { params := [{ name := "x", ty := Ty.i32 }, { name := "y", ty := Ty.i32 }]
+    returnTy := Ty.i1
+    consts := []
+    blocks := [
+      { name := "entry"
+        instrs := [
+          .assign "vadd" (.bin .add Ty.i32 (.ref "x") (.ref "y")
+            (TextIR.BinFlags.mk true true false false)),
+          .assign "vor" (.bin .or Ty.i32 (.ref "vadd") (.const (.int (1#32)))
+            (TextIR.BinFlags.mk false false false true)),
+          .assign "vlshr" (.bin .lshr Ty.i32 (.ref "vor") (.const (.int (1#32)))
+            (TextIR.BinFlags.mk false false true false)),
+          .assign "vashr" (.bin .ashr Ty.i32 (.ref "vlshr") (.const (.int (1#32)))
+            (TextIR.BinFlags.mk false false true false)),
+          .assign "cmp" (.icmp .sgt Ty.i32 (.ref "vashr") (.ref "x")
+            (TextIR.ICmpFlags.mk true)),
+          .ret "done" (.ref "cmp")
+        ] }
+    ] }
+
+def flaggedOk (f : Function) : Bool :=
+  isBin f 2 .add true true false false &&
+  isBin f 4 .or false false false true &&
+  isBin f 6 .lshr false false true false &&
+  isBin f 8 .ashr false false true false &&
+  isICmp f 9 .sgt true
+
+example :
+    (match flaggedText.toFunction with
+    | .ok f => flaggedOk f
+    | .error _ => false) = true := by
+  native_decide
+
+def flaggedSyntaxText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i1 {
+  ^entry:
+    flagged %vadd = add nuw nsw i32 %x, %y;
+    flagged %vor = or disjoint i32 %vadd, i32 1;
+    flagged %vlshr = lshr exact i32 %vor, i32 1;
+    flagged %vashr = ashr exact i32 %vlshr, i32 1;
+    flagged %cmp = icmp samesign sgt i32 %vashr, %x;
+    ret %cmp;
+}
+|]
+
+example :
+    (match flaggedSyntaxText.toFunction with
+    | .ok f => flaggedOk f
+    | .error _ => false) = true := by
+  native_decide
+
+def singleFlagText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    flagged %v_nuw = add nuw i32 %x, %y;
+    flagged %v_nsw = sub nsw i32 %v_nuw, %y;
+    ret %v_nsw;
+}
+|]
+
+example :
+    (match singleFlagText.toFunction with
+    | .ok f =>
+        isBin f 2 .add true false false false &&
+        isBin f 3 .sub false true false false
+    | .error _ => false) = true := by
+  native_decide
+
+def allICmpPredsText : TextIR.Function := [vir|
+fn (%x : i32, %y : i32) -> i1 {
+  ^entry:
+    %p_eq = icmp eq i32 %x, %y;
+    %p_ne = icmp ne i32 %x, %y;
+    %p_ugt = icmp ugt i32 %x, %y;
+    %p_uge = icmp uge i32 %x, %y;
+    %p_ult = icmp ult i32 %x, %y;
+    %p_ule = icmp ule i32 %x, %y;
+    %p_sgt = icmp sgt i32 %x, %y;
+    %p_sge = icmp sge i32 %x, %y;
+    %p_slt = icmp slt i32 %x, %y;
+    %p_sle = icmp sle i32 %x, %y;
+    ret %p_sle;
+}
+|]
+
+example :
+    (match allICmpPredsText.toFunction with
+    | .ok f =>
+        isICmp f 2 .eq false &&
+        isICmp f 3 .ne false &&
+        isICmp f 4 .ugt false &&
+        isICmp f 5 .uge false &&
+        isICmp f 6 .ult false &&
+        isICmp f 7 .ule false &&
+        isICmp f 8 .sgt false &&
+        isICmp f 9 .sge false &&
+        isICmp f 10 .slt false &&
+        isICmp f 11 .sle false
+    | .error _ => false) = true := by
+  native_decide
+
+def constDeclText : TextIR.Function := [vir|
+fn () -> i64 {
+  const %answer = i64 42;
+  const %small = i8 7;
+  const %poisoned = poison i16;
+  const %unit = void;
+  ^entry:
+    ret %answer;
+}
+|]
+
+example :
+    (match constDeclText.toFunction with
+    | .ok f =>
+        f.returnTy == Ty.i64 &&
+        isConst f 0 (.int (42#64)) &&
+        isConst f 1 (.int (7#8)) &&
+        isConst f 2 (.poison Ty.i16) &&
+        isConst f 3 .void
+    | .error _ => false) = true := by
+  native_decide
+
+def expectedConstDeclText : String :=
+  "[vir|\n" ++
+  "fn () -> i64 {\n" ++
+  "  const %answer = i64 42;\n" ++
+  "  const %small = i8 7;\n" ++
+  "  const %poisoned = poison i16;\n" ++
+  "  const %unit = void;\n" ++
+  "^entry:\n" ++
+  "    ret %answer;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    constDeclText.toText == expectedConstDeclText := by
+  native_decide
+
+def branchText : TextIR.Function := [vir|
+fn () -> void {
+  ^entry:
+    br ^exit;
+  ^exit:
+    ret void;
+}
+|]
+
+example :
+    (match branchText.toFunction with
+    | .ok f =>
+        f.blocks.size == 2 &&
+        f.vals.size == 3 &&
+        (match f.instr? ⟨0⟩ with
+        | some (.br instr) => instr.target == ⟨1⟩
+        | _ => false) &&
+        (match f.instr? ⟨2⟩ with
+        | some (.ret instr) => instr.value == ⟨1⟩
+        | _ => false)
+    | .error _ => false) = true := by
+  native_decide
+
+def flaggedCanonicalOk (f : Function) : Bool :=
+  f.blocks.size == 1 &&
+  f.vals.size == 11 &&
+  isBin f 2 .add true true false false &&
+  isBin f 4 .or false false false true &&
+  isBin f 6 .lshr false false true false &&
+  isBin f 8 .ashr false false true false &&
+  isICmp f 9 .sgt true
+
+example :
+    (match (do
+      let f ← flaggedText.toFunction
+      let text ← TextIR.Function.fromIR f
+      text.toIR) with
+    | .ok f => flaggedCanonicalOk f
+    | .error _ => false) = true := by
+  native_decide
+
+def expectedFlaggedText : String :=
+  "[vir|\n" ++
+  "fn (%arg0 : i32, %arg1 : i32) -> i1 {\n" ++
+  "^bb0:\n" ++
+  "    flagged %v2 = add nuw nsw i32 %arg0, %arg1;\n" ++
+  "    flagged %v4 = or disjoint i32 %v2, i32 1;\n" ++
+  "    flagged %v6 = lshr exact i32 %v4, i32 1;\n" ++
+  "    flagged %v8 = ashr exact i32 %v6, i32 1;\n" ++
+  "    flagged %v9 = icmp samesign sgt i32 %v8, %arg0;\n" ++
+  "    ret %v9;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    (match (do
+      let f ← flaggedText.toFunction
+      TextIR.Function.toTextFromFunction f) with
+    | .ok text => text == expectedFlaggedText
+    | .error _ => false) = true := by
+  native_decide
+
+def canonicalAddFunction : Function :=
+  { addFunction with
+    blocks := #[
+      some { name := some "bb0", instrs := #[⟨3⟩, ⟨4⟩] }
+    ] }
+
+example :
+    reprEq (do
+      let text ← TextIR.Function.fromIR addFunction
+      text.toIR) (Except.ok canonicalAddFunction) = true := by
+  native_decide
+
+def expectedCanonicalText : String :=
+  "[vir|\n" ++
+  "fn (%arg0 : i32, %arg1 : i32) -> i32 {\n" ++
+  "^bb0:\n" ++
+  "    %v3 = add i32 %arg0, i32 0;\n" ++
+  "    ret %v3;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    (match TextIR.Function.toTextFromFunction addFunction with
+    | .ok text => text == expectedCanonicalText
+    | .error _ => false) = true := by
+  native_decide
+
+def duplicateValueText : TextIR.Function := [vir|
+fn (%x : i32) -> i32 {
+  ^entry:
+    %x = add i32 %x, i32 0;
+    ret %x;
+}
+|]
+
+example :
+    (match duplicateValueText.toIR with
+    | .error (.duplicateValName "x") => true
+    | _ => false) = true := by
+  native_decide
+
+def unknownValueText : TextIR.Function := [vir|
+fn () -> i32 {
+  ^entry:
+    ret %missing;
+}
+|]
+
+example :
+    (match unknownValueText.toIR with
+    | .error (.unknownVal "missing") => true
+    | _ => false) = true := by
+  native_decide
+
+def duplicateBlockText : TextIR.Function := [vir|
+fn () -> void {
+  ^entry:
+    ret void;
+  ^entry:
+    ret void;
+}
+|]
+
+example :
+    (match duplicateBlockText.toIR with
+    | .error (.duplicateBlockName "entry") => true
+    | _ => false) = true := by
+  native_decide
+
+def unknownBlockText : TextIR.Function := [vir|
+fn () -> void {
+  ^entry:
+    br ^missing;
+}
+|]
+
+example :
+    (match unknownBlockText.toIR with
+    | .error (.unknownBlock "missing") => true
+    | _ => false) = true := by
+  native_decide
+
+def invalidInstrRefFunction : Function :=
+  { paramTys := []
+    returnTy := Ty.void
+    blocks := #[
+      some { name := some "entry", instrs := #[⟨0⟩] }
+    ]
+    vals := #[] }
+
+example :
+    (match TextIR.Function.fromIR invalidInstrRefFunction with
+    | .error (.expectedInstr ⟨0⟩) => true
+    | _ => false) = true := by
+  native_decide
+
+end VirTextIRTest
