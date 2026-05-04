@@ -136,7 +136,7 @@ def enumerateBlockIdsFrom (next : Nat) : List BlockName → List (BlockName × B
   | name :: rest => (name, ⟨next⟩) :: enumerateBlockIdsFrom (next + 1) rest
 
 structure LowerState where
-  vals : List Val
+  vals : Array (Option Val)
   env : List (ValName × ValId)
   nextAnon : Nat
   deriving Repr, Inhabited
@@ -144,10 +144,10 @@ structure LowerState where
 namespace LowerState
 
 def empty : LowerState :=
-  { vals := [], env := [], nextAnon := 0 }
+  { vals := #[], env := [], nextAnon := 0 }
 
 def nextValId (state : LowerState) : ValId :=
-  ⟨state.vals.length⟩
+  ⟨state.vals.size⟩
 
 def freshAnon (state : LowerState) (blockName : BlockName) : ValName × LowerState :=
   let name := blockName ++ ".tmp." ++ toString state.nextAnon
@@ -158,14 +158,34 @@ def addVal
     Except Error (ValId × LowerState) := do
   match name? with
   | some name =>
-      if state.env.any (fun entry => entry.1 == name) then
-        throw <| .duplicateValName name
-      else
-        let id := state.nextValId
-        pure (id, { state with vals := state.vals ++ [val], env := state.env ++ [(name, id)] })
+      match state.env.find? (fun entry => entry.1 == name) with
+      | some entry =>
+          let id := entry.2
+          if h : id.toNat < state.vals.size then
+            match state.vals[id.toNat] with
+            | none =>
+                pure (id, { state with vals := state.vals.set id.toNat (some val) h })
+            | some _ => throw <| Error.duplicateValName name
+          else
+            throw <| Error.duplicateValName name
+      | none =>
+          let id := state.nextValId
+          pure (id, { state with vals := state.vals.push (some val), env := state.env ++ [(name, id)] })
   | none =>
       let id := state.nextValId
-      pure (id, { state with vals := state.vals ++ [val] })
+      pure (id, { state with vals := state.vals.push (some val) })
+
+def lookupOrReserveVal
+    (state : LowerState) (name : ValName) :
+    ValId × LowerState :=
+  match state.env.find? (fun entry => entry.1 == name) with
+  | some entry => (entry.2, state)
+  | none =>
+      let id := state.nextValId
+      (id, { state with vals := state.vals.push none, env := state.env ++ [(name, id)] })
+
+def firstUnresolvedName? (state : LowerState) : Option ValName :=
+  state.env.find? (fun entry => (state.vals.getD entry.2.toNat none).isNone) |>.map Prod.fst
 
 end LowerState
 
@@ -229,7 +249,7 @@ def Operand.lowerWithFuel
     (fuel : Nat) (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
     (state : LowerState) : Operand → Except Error (ValId × LowerState × List ValId)
   | .ref name => do
-      let id ← lookupVal state.env name
+      let (id, state) := state.lookupOrReserveVal name
       pure (id, state, [])
   | .const value => do
       let (id, state) ← state.addVal none (.const value)
@@ -339,13 +359,15 @@ def Function.toIR (f : Function) : Except Error Vir.Function := do
   let state ← addParams LowerState.empty f.params
   let state ← addConstDecls state f.consts
   let (state, blocks) ← lowerBlocks blockEnv state f.blocks
+  if let some name := state.firstUnresolvedName? then
+    throw <| .unknownVal name
   pure {
     name := f.name
     paramTys := f.params.map Param.ty
     paramNames := f.params.map fun param => storedValName? param.name
     returnTy := f.returnTy
     blocks := blocks.toArray
-    vals := state.vals.map some |>.toArray
+    vals := state.vals
   }
 
 def Function.toFunction (f : Function) : Except Error Vir.Function :=

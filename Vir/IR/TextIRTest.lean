@@ -537,6 +537,27 @@ example :
     | _ => false) = true := by
   native_decide
 
+def forwardValueRefText : TextIR.Function := [vir|
+fn () -> i32 {
+  ^entry:
+    ret %later;
+  ^defs:
+    %later = add i32 i32 0, i32 1;
+    ret %later;
+}
+|]
+
+example :
+    (match forwardValueRefText.toIR with
+    | .ok f =>
+        f.vals.size == 5 &&
+        (match f.instr? ⟨1⟩ with
+        | some (.ret instr) => instr.value == ⟨0⟩
+        | _ => false) &&
+        f.instrName? ⟨0⟩ == some "later"
+    | .error _ => false) = true := by
+  native_decide
+
 def duplicateBlockText : TextIR.Function := [vir|
 fn () -> void {
   ^entry:
