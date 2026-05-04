@@ -6,34 +6,20 @@ Numeric identifiers used by Vir IR tables.
 
 namespace Vir
 
-structure ValId where
-  toNat : Nat
-  deriving DecidableEq, Repr
+inductive ValIdTag
+inductive BlockIdTag
 
-instance : Ord ValId where
-  compare := compareOn (fun id => id.toNat)
+/-!
+The ID of a value in the IR.
 
-instance : Std.TransOrd ValId :=
-  inferInstanceAs <| Std.TransCmp (compareOn (fun id : ValId => id.toNat))
+ValId's are used like `Value*` in LLVM.  They're basically a "pointer" to a
+Value in a function.  A `Function` maintains a table mapping `ValId`s to `Val`s.
+-/
+abbrev ValId := Data.Id ValIdTag
 
-instance : Vir.Data.Id ValId where
-  toNat := fun id => id.toNat
-  fromNat := fun n => ⟨n⟩
-  decEq := inferInstance
-
-structure BlockId where
-  toNat : Nat
-  deriving DecidableEq, Repr
-
-instance : Ord BlockId where
-  compare := compareOn (fun id => id.toNat)
-
-instance : Std.TransOrd BlockId :=
-  inferInstanceAs <| Std.TransCmp (compareOn (fun id : BlockId => id.toNat))
-
-instance : Vir.Data.Id BlockId where
-  toNat := fun id => id.toNat
-  fromNat := fun n => ⟨n⟩
-  decEq := inferInstance
+/-!
+The ID of a basic block in the IR.
+-/
+abbrev BlockId := Data.Id BlockIdTag
 
 end Vir

@@ -1,4 +1,3 @@
-import Vir.Data.Id
 import Vir.FixedPoint
 import Std.Data.ExtTreeMap.Basic
 import Std.Data.ExtTreeSet.Basic
@@ -13,32 +12,32 @@ namespace Vir.Data
 /-!
 A directed graph.  Allows cycles.
 -/
-structure Digraph (α : Type) [Id α] where
+structure Digraph (α : Type) [Ord α] [Std.TransOrd α] where
   nodes : ExtTreeSet α
   -- `outs[a]` is the set of nodes that `a` points to.
   outs : ExtTreeMap α (ExtTreeSet α)
   ins : ExtTreeMap α (ExtTreeSet α)
 
-def Digraph.empty [Id α] : Digraph α :=
+def Digraph.empty [Ord α] [Std.TransOrd α] : Digraph α :=
   { nodes := ∅
     outs := ∅
     ins := ∅ }
 
-instance [Id α] : EmptyCollection (Digraph α) :=
+instance [Ord α] [Std.TransOrd α] : EmptyCollection (Digraph α) :=
   ⟨Digraph.empty⟩
 
-def Digraph.insertNode [Id α] (g : Digraph α) (node : α) : Digraph α :=
+def Digraph.insertNode [Ord α] [Std.TransOrd α] (g : Digraph α) (node : α) : Digraph α :=
   { nodes := g.nodes.insert node
     outs := g.outs.insertIfNew node ∅
     ins := g.ins.insertIfNew node ∅ }
 
-def Digraph.insertEdge [Id α] (g : Digraph α) (src dst : α) : Digraph α :=
+def Digraph.insertEdge [Ord α] [Std.TransOrd α] (g : Digraph α) (src dst : α) : Digraph α :=
   let g := g.insertNode src |>.insertNode dst
   { nodes := g.nodes
     outs := g.outs.modify src fun edges => edges.insert dst
     ins := g.ins.modify dst fun edges => edges.insert src }
 
-def Digraph.fromOutEdgesFn [Id α] (nodes : List α) (outEdgesFn : α → List α) : Digraph α :=
+def Digraph.fromOutEdgesFn [Ord α] [Std.TransOrd α] (nodes : List α) (outEdgesFn : α → List α) : Digraph α :=
   nodes.foldl
     (fun g node =>
       outEdgesFn node |>.foldl
@@ -49,19 +48,19 @@ def Digraph.fromOutEdgesFn [Id α] (nodes : List α) (outEdgesFn : α → List �
 /-!
 Edges outgoing from a node.
 -/
-def Digraph.outEdges [Id α] (g : Digraph α) (a : α) : ExtTreeSet α :=
+def Digraph.outEdges [Ord α] [Std.TransOrd α] (g : Digraph α) (a : α) : ExtTreeSet α :=
   g.outs.getD a ∅
 
-def Digraph.hasEdge [Id α] (g : Digraph α) (a b : α) : Bool :=
+def Digraph.hasEdge [Ord α] [Std.TransOrd α] (g : Digraph α) (a b : α) : Bool :=
   g.outEdges a |>.contains b
 
 /-!
 Edges incoming to a node.
 -/
-def Digraph.inEdges [Id α] (g : Digraph α) (a : α) : ExtTreeSet α :=
+def Digraph.inEdges [Ord α] [Std.TransOrd α] (g : Digraph α) (a : α) : ExtTreeSet α :=
   g.ins.getD a ∅
 
-def Digraph.reversePostOrderFromMany [Id α] (g : Digraph α) (starts : List α) :
+def Digraph.reversePostOrderFromMany [Ord α] [Std.TransOrd α] (g : Digraph α) (starts : List α) :
     List α :=
   let fuel := g.nodes.size + 1
   let rec visit (fuel : Nat) (node : α) (acc : ExtTreeSet α compare × List α) :
@@ -81,24 +80,24 @@ def Digraph.reversePostOrderFromMany [Id α] (g : Digraph α) (starts : List α)
         (seen, node :: order)
   (starts.foldl (fun acc node => visit fuel node acc) ((∅ : ExtTreeSet α), [])).2
 
-def Digraph.reversePostOrderFrom [Id α] (g : Digraph α) (start : α) : List α :=
+def Digraph.reversePostOrderFrom [Ord α] [Std.TransOrd α] (g : Digraph α) (start : α) : List α :=
   g.reversePostOrderFromMany [start]
 
-def Digraph.reversePostOrder [Id α] (g : Digraph α) : List α :=
+def Digraph.reversePostOrder [Ord α] [Std.TransOrd α] (g : Digraph α) : List α :=
   g.reversePostOrderFromMany g.nodes.toList
 
-def Digraph.stateEq [Id α] [BEq β] (g : Digraph α)
+def Digraph.stateEq [Ord α] [Std.TransOrd α] [BEq β] (g : Digraph α)
     (left right : ExtTreeMap α β) : Bool :=
   g.nodes.all fun node => left.get? node == right.get? node
 
-def Digraph.stepAll [Id α] (g : Digraph α)
+def Digraph.stepAll [Ord α] [Std.TransOrd α] (g : Digraph α)
     (state : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
     ExtTreeMap α β :=
   g.reversePostOrder.foldl
     (fun state node => state.insert node (stepNode node state))
     state
 
-private def Digraph.fixedPointFrom [Id α] [BEq β] (g : Digraph α)
+private def Digraph.fixedPointFrom [Ord α] [Std.TransOrd α] [BEq β] (g : Digraph α)
     (stepNode : α → ExtTreeMap α β → β) :
     Nat → ExtTreeMap α β → Option (ExtTreeMap α β)
   | 0, _ => none
@@ -109,7 +108,7 @@ private def Digraph.fixedPointFrom [Id α] [BEq β] (g : Digraph α)
     else
       fixedPointFrom g stepNode fuel' next
 
-def Digraph.fixedPoint [Id α] [BEq β] (g : Digraph α) (fuel : Nat)
+def Digraph.fixedPoint [Ord α] [Std.TransOrd α] [BEq β] (g : Digraph α) (fuel : Nat)
     (initial : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
     Option (ExtTreeMap α β) :=
   fixedPointFrom g stepNode fuel initial
@@ -118,7 +117,7 @@ def Digraph.fixedPoint [Id α] [BEq β] (g : Digraph α) (fuel : Nat)
 Run `stepNode` until it reaches a stable state. Termination is justified by a
 caller-provided measure that strictly decreases on every non-stable step.
 -/
-def Digraph.fixedPointByMeasure [Id α] [BEq β] (g : Digraph α)
+def Digraph.fixedPointByMeasure [Ord α] [Std.TransOrd α] [BEq β] (g : Digraph α)
     (initial : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β)
     (measure : ExtTreeMap α β → Nat) (invariant : ExtTreeMap α β → Prop)
     (initialInvariant : invariant initial)
