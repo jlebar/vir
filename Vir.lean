@@ -9,6 +9,8 @@ import Vir.Const
 import Vir.Val
 import Vir.Block
 import Vir.Function
+import Vir.FixedPoint
+import Vir.FixedPoint.FiniteMeasure
 import Vir.DomTree
 import Vir.InstrDomTree
 import Vir.Validation

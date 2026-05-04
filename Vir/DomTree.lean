@@ -1,5 +1,5 @@
 import Vir.Function
-import Vir.Data.FiniteMeasure
+import Vir.FixedPoint.FiniteMeasure
 import Std.Data.ExtTreeSet
 
 open Std (ExtTreeMap ExtTreeSet)
@@ -28,12 +28,12 @@ private abbrev BuildState :=
 private def allBlocks (cfg : Data.Digraph BlockId) : List BlockId :=
   cfg.nodes.toList
 
-private def initialState (cfg : Data.Digraph BlockId) : BuildState :=
+private def initialStateFor (blocks : List BlockId) : BuildState :=
   fun block =>
     if block = Function.entryBlock then
       [Function.entryBlock]
     else
-      allBlocks cfg
+      blocks
 
 -- Standard dominator transfer over the public `ExtTreeSet` representation.
 -- This is used to check that a built tree is stable under the usual equation.
@@ -64,7 +64,7 @@ private def clampedTransferSet (cfg : Data.Digraph BlockId)
 private def intersectCandidates (left right : List BlockId) : List BlockId :=
   left.filter fun block => right.contains block
 
-private def transferCandidates (cfg : Data.Digraph BlockId)
+private def transferCandidates (cfg : Data.Digraph BlockId) (blocks : List BlockId)
     (state : BuildState) (block : BlockId) : List BlockId :=
   if block = Function.entryBlock then
     [Function.entryBlock]
@@ -77,7 +77,7 @@ private def transferCandidates (cfg : Data.Digraph BlockId)
           | none => some predDoms
           | some acc => some (intersectCandidates acc predDoms))
         none
-    let predDoms := predDoms?.getD (allBlocks cfg)
+    let predDoms := predDoms?.getD blocks
     if predDoms.contains block then
       predDoms
     else
@@ -95,13 +95,29 @@ private def stateToSets (cfg : Data.Digraph BlockId)
     (fun dominators block => dominators.insert block (listToSet (state block)))
     ∅
 
+private structure ConvergedState (cfg : Data.Digraph BlockId) where
+  blocks : List BlockId
+  state : BuildState
+  stable :
+    (blocks.all fun block =>
+      state block == (state block).filter
+        (fun dom => (transferCandidates cfg blocks state block).contains dom)) = true
+
+private def convergedState (cfg : Data.Digraph BlockId) :
+    ConvergedState cfg :=
+  let blocks := allBlocks cfg
+  let result :=
+    FixedPoint.byListFilter
+      (keys := blocks)
+      (initial := initialStateFor blocks)
+      (keep := fun state block dom => (transferCandidates cfg blocks state block).contains dom)
+  { blocks := blocks
+    state := result.val
+    stable := result.property }
+
 private def fixedPoint (cfg : Data.Digraph BlockId) :
     ExtTreeMap BlockId (ExtTreeSet BlockId) :=
-  stateToSets cfg
-    (cfg.fixedPointByListFilter
-      (keys := allBlocks cfg)
-      (initial := initialState cfg)
-      (keep := fun state block dom => (transferCandidates cfg state block).contains dom)).val
+  stateToSets cfg (convergedState cfg).state
 
 def isFixedPoint (tree : DomTree) : Bool :=
   tree.cfg.stateEq tree.dominators

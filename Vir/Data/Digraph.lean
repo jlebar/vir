@@ -1,4 +1,5 @@
 import Vir.Data.Id
+import Vir.FixedPoint
 import Std.Data.ExtTreeMap.Basic
 import Std.Data.ExtTreeSet.Basic
 open Std (ExtTreeMap ExtTreeSet)
@@ -114,44 +115,6 @@ def Digraph.fixedPoint [Id α] [BEq β] (g : Digraph α) (fuel : Nat)
   fixedPointFrom g stepNode fuel initial
 
 /--
-Generic fixed-point recursion associated with a graph analysis. Termination is
-justified by a caller-provided measure that strictly decreases on every
-non-stable step.
-
-The `Digraph` receiver keeps this helper near the graph iteration API, but the
-state itself is intentionally generic so analyses can choose a proof-friendly
-representation.
--/
-def Digraph.fixedPointByMeasureState [Id α] (g : Digraph α)
-    (initial : σ) (step : σ → σ) (stateEq : σ → σ → Bool)
-    (measure : σ → Nat) (invariant : σ → Prop)
-    (initialInvariant : invariant initial)
-    (preservesInvariant : ∀ state, invariant state → invariant (step state))
-    (decreases :
-      ∀ state,
-        invariant state →
-        stateEq state (step state) ≠ true →
-        measure (step state) < measure state) :
-    { state : σ // stateEq state (step state) = true } :=
-  let next := step initial
-  if h : stateEq initial next then
-    let _ := h
-    ⟨initial, h⟩
-  else
-    g.fixedPointByMeasureState
-      (initial := next)
-      (step := step)
-      (stateEq := stateEq)
-      (measure := measure)
-      (invariant := invariant)
-      (initialInvariant := preservesInvariant initial initialInvariant)
-      (preservesInvariant := preservesInvariant)
-      (decreases := decreases)
-termination_by measure initial
-decreasing_by
-  exact decreases initial initialInvariant h
-
-/--
 Run `stepNode` until it reaches a stable state. Termination is justified by a
 caller-provided measure that strictly decreases on every non-stable step.
 -/
@@ -169,7 +132,7 @@ def Digraph.fixedPointByMeasure [Id α] [BEq β] (g : Digraph α)
         g.stateEq state (g.stepAll state stepNode) ≠ true →
         measure (g.stepAll state stepNode) < measure state) :
     { state : ExtTreeMap α β // g.stateEq state (g.stepAll state stepNode) = true } :=
-  g.fixedPointByMeasureState
+  Vir.FixedPoint.byMeasureState
     (initial := initial)
     (step := fun state => g.stepAll state stepNode)
     (stateEq := fun left right => g.stateEq left right)
