@@ -20,18 +20,14 @@ instance : Inhabited DomTree where
 namespace DomTree
 
 private abbrev BuildState :=
-  BlockId → List BlockId
+  BlockId → ExtTreeSet BlockId
 
--- `BuildState` is a proof-friendly representation of dominator sets. Each
--- iteration only filters a block's candidate list, so the sum of candidate-list
--- lengths is a natural-number measure for the fixed-point recursion.
-private def allBlocks (cfg : Data.Digraph BlockId) : List BlockId :=
-  cfg.nodes.toList
-
-private def initialStateFor (blocks : List BlockId) : BuildState :=
+-- Each iteration only filters a block's candidate set, so the sum of candidate
+-- set sizes is a natural-number measure for the fixed-point recursion.
+private def initialStateFor (blocks : ExtTreeSet BlockId) : BuildState :=
   fun block =>
     if block = Function.entryBlock then
-      [Function.entryBlock]
+      (∅ : ExtTreeSet BlockId).insert Function.entryBlock
     else
       blocks
 
@@ -58,16 +54,10 @@ private def clampedTransferSet (cfg : Data.Digraph BlockId)
     (block : BlockId) : ExtTreeSet BlockId :=
   transferSet cfg state block ∩ state.getD block cfg.nodes
 
--- Set intersection for candidate lists. Candidate lists are maintained by
--- filtering earlier lists, so preserving order also preserves the decreasing
--- length measure.
-private def intersectCandidates (left right : List BlockId) : List BlockId :=
-  left.filter fun block => right.contains block
-
-private def transferCandidates (cfg : Data.Digraph BlockId) (blocks : List BlockId)
-    (state : BuildState) (block : BlockId) : List BlockId :=
+private def transferCandidates (cfg : Data.Digraph BlockId) (blocks : ExtTreeSet BlockId)
+    (state : BuildState) (block : BlockId) : ExtTreeSet BlockId :=
   if block = Function.entryBlock then
-    [Function.entryBlock]
+    (∅ : ExtTreeSet BlockId).insert Function.entryBlock
   else
     let predDoms? :=
       (cfg.inEdges block).foldl
@@ -75,39 +65,33 @@ private def transferCandidates (cfg : Data.Digraph BlockId) (blocks : List Block
           let predDoms := state pred
           match acc with
           | none => some predDoms
-          | some acc => some (intersectCandidates acc predDoms))
+          | some acc => some (acc ∩ predDoms))
         none
-    let predDoms := predDoms?.getD blocks
-    if predDoms.contains block then
-      predDoms
-    else
-      block :: predDoms
+    (predDoms?.getD blocks).insert block
 
-private def listToSet (blocks : List BlockId) : ExtTreeSet BlockId :=
-  blocks.foldl (fun set block => set.insert block) ∅
-
--- Convert the proof-oriented state back to the public representation. Only CFG
--- blocks are inserted, so deleted/nonexistent block IDs are ignored in the final
--- tree.
+-- Only CFG blocks are inserted into the final map.
 private def stateToSets (cfg : Data.Digraph BlockId)
     (state : BuildState) : ExtTreeMap BlockId (ExtTreeSet BlockId) :=
   cfg.nodes.foldl
-    (fun dominators block => dominators.insert block (listToSet (state block)))
+    (fun dominators block => dominators.insert block (state block))
     ∅
 
 private structure ConvergedState (cfg : Data.Digraph BlockId) where
-  blocks : List BlockId
+  blocks : ExtTreeSet BlockId
   state : BuildState
   stable :
-    (blocks.all fun block =>
-      state block == (state block).filter
-        (fun dom => (transferCandidates cfg blocks state block).contains dom)) = true
+    (blocks.foldl
+      (fun stable block =>
+        stable &&
+          (state block == (state block).filter
+            (fun dom => (transferCandidates cfg blocks state block).contains dom)))
+      true) = true
 
 private def convergedState (cfg : Data.Digraph BlockId) :
     ConvergedState cfg :=
-  let blocks := allBlocks cfg
+  let blocks := cfg.nodes
   let result :=
-    FixedPoint.byListFilter
+    FixedPoint.bySetFilter
       (keys := blocks)
       (initial := initialStateFor blocks)
       (keep := fun state block dom => (transferCandidates cfg blocks state block).contains dom)

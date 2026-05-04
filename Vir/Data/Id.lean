@@ -20,6 +20,16 @@ instance : Ord (Id tag) where
 instance : Std.TransOrd (Id tag) :=
   inferInstanceAs <| Std.TransCmp (compareOn (fun id : Id tag => id.toNat))
 
+instance : Std.LawfulEqCmp (compare : Id tag → Id tag → Ordering) where
+  eq_of_compare := by
+    intro left right h
+    cases left with
+    | mk leftNat =>
+      cases right with
+      | mk rightNat =>
+        simp [compare, Ord.compare, compareOn] at h
+        exact congrArg Id.mk (Nat.compare_eq_eq.mp h)
+
 instance : DecidableEq (Id tag)
   | ⟨left⟩, ⟨right⟩ =>
       match Nat.decEq left right with

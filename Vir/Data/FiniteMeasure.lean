@@ -1,3 +1,4 @@
+import Std.Data.ExtTreeSet.Lemmas
 import Std.Tactic
 
 /-!
@@ -5,6 +6,23 @@ Reusable lemmas for terminating fixed-point iterations over finite key sets.
 -/
 
 namespace List
+
+private theorem foldl_and_false (items : List α) (p : α → Bool) :
+    items.foldl (fun acc item => acc && p item) false = false := by
+  induction items with
+  | nil => rfl
+  | cons _ _ ih =>
+    simp [List.foldl, ih]
+
+theorem foldl_and_true_eq_all (items : List α) (p : α → Bool) :
+    items.foldl (fun acc item => acc && p item) true = items.all p := by
+  induction items with
+  | nil => rfl
+  | cons hd tl ih =>
+    simp [List.foldl, List.all]
+    by_cases hp : p hd = true
+    · simp [hp, ih]
+    · simp [hp, foldl_and_false]
 
 theorem length_filter_lt_of_beq_false {α : Type} [BEq α] [LawfulBEq α]
     {p : α → Bool} {items : List α}
@@ -18,6 +36,23 @@ theorem length_filter_lt_of_beq_false {α : Type} [BEq α] [LawfulBEq α]
 
 end List
 
+namespace Std.ExtTreeSet
+
+theorem size_filter_lt_of_beq_false {α : Type} {cmp : α → α → Ordering}
+    [Std.TransCmp cmp] [Std.LawfulEqCmp cmp] {p : α → Bool}
+    {items : ExtTreeSet α cmp}
+    (h : (items == items.filter p) ≠ true) :
+    (items.filter p).size < items.size := by
+  apply Nat.lt_of_le_of_ne Std.ExtTreeSet.size_filter_le_size
+  intro hsize
+  apply h
+  rw [beq_iff_eq]
+  exact Eq.symm
+    ((Std.ExtTreeSet.filter_eq_self_iff).mpr
+      ((Std.ExtTreeSet.size_filter_eq_size_iff).mp hsize))
+
+end Std.ExtTreeSet
+
 namespace Vir.Data
 
 def finiteMeasure (keys : List κ) (valueAt : σ → κ → β)
@@ -26,6 +61,23 @@ def finiteMeasure (keys : List κ) (valueAt : σ → κ → β)
   | [] => 0
   | key :: rest =>
       measure (valueAt state key) + finiteMeasure rest valueAt measure state
+
+theorem foldlMeasure_eq_finiteMeasure (keys : List κ)
+    (valueAt : σ → κ → β) (measure : β → Nat) (state : σ) :
+    keys.foldl (fun total key => measure (valueAt state key) + total) 0 =
+      finiteMeasure keys valueAt measure state := by
+  suffices
+      ∀ init,
+        keys.foldl (fun total key => measure (valueAt state key) + total) init =
+          finiteMeasure keys valueAt measure state + init by
+    simpa using this 0
+  intro init
+  induction keys generalizing init with
+  | nil =>
+    simp [finiteMeasure]
+  | cons key rest ih =>
+    simp [List.foldl, finiteMeasure, ih]
+    omega
 
 theorem finiteMeasure_le_of_forall_le (keys : List κ)
     (valueAt : σ → κ → β) (measure : β → Nat) (state next : σ)
