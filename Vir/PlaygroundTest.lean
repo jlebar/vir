@@ -25,10 +25,10 @@ def addI32Payload : BinInstr :=
   { kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }
 
 attribute [local simp]
-  Function.IsOk Block.IsOk Val.IsOk
+  Function.IsOk Block.IsOk Block.IsOk.check Val.IsOk
   Function.instr? Function.validationCtx
   Function.val? Function.block?
-  Instr.IsOk InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
+  Instr.IsOk Instr.withPayload InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
   Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
   retInstr addInstr addI32Payload val0 val1 val2 val3 i32Const0 i32Const1
   voidPoison Val.void
@@ -105,11 +105,9 @@ def returnI32BlockFunction : Function :=
 
 example : returnI32Block.IsOk returnI32BlockFunction := by
   simp [returnI32BlockFunction, returnI32Block]
-  exact ⟨True, trivial⟩
 
 example : returnI32BlockFunction.IsOk := by
   simp [returnI32BlockFunction, returnI32Block]
-  exact ⟨True, trivial⟩
 
 def missingTerminatorBlock : Block :=
   { name := none

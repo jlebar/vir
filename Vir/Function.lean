@@ -1,6 +1,7 @@
 import Vir.Block
 import Vir.Instr
 import Vir.Val
+import Vir.Data.Digraph
 
 /-!
 Functions and validation that needs whole-function lookup.
@@ -43,16 +44,17 @@ def Val.IsOk (val : Val) (f : Function) : Prop :=
   | .instr i => i.IsOk f.validationCtx
 
 def Block.IsOk (block : Block) (f : Function) : Prop :=
-  -- I'm just a simple imperative programmer, don't mind me.
-  let res : Option Prop := do
-    let instrs : List Instr ← block.instrs.toList.mapM f.instr?
-    let rest : List Instr := instrs.dropLast
-    let terminator : Instr ← instrs.getLast?
-    (∀ instr ∈ instrs, instr.IsOk f.validationCtx) ∧
-    (∀ instr ∈ rest, ¬ InstrClass.IsTerminator instr) ∧
-    InstrClass.IsTerminator terminator
-
-  ∃ ok, res = some ok ∧ ok
+  let ctx := f.validationCtx
+  match block.instrs with
+    -- An empty block is invalid; it must have a terminator.
+    | #[] => False
+    | instrs =>
+      ∀ i : Fin instrs.size,
+        let isTerm := (i = instrs.size - 1)
+        ∃ instr : Instr,
+          f.instr? instrs[i] = some instr ∧
+          instr.IsOk ctx ∧
+          InstrClass.IsTerminator instr = isTerm
 
 def Function.IsOk (f : Function) : Prop :=
   f.returnTy.IsOk ∧

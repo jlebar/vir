@@ -1,8 +1,10 @@
-import Vir.Id
+import Vir.Ids
 import Vir.Ty
 
 /-!
 Core instruction data.
+
+TODO: Is it possible to merge InstrCore and Instrs?
 -/
 
 namespace Vir

@@ -1,5 +1,5 @@
 import Vir.Ty
-import Vir.Id
+import Vir.Ids
 import Vir.InstrCore
 import Vir.ValidationCtx
 import Vir.InstrClass
