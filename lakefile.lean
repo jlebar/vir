@@ -8,7 +8,11 @@ lean_lib Vir
 
 @[test_driver]
 lean_lib VirTests where
-  roots := #[`Vir.PlaygroundTest]
+  roots := #[
+    `Vir.PlaygroundTest,
+    `Vir.DominatorTreeTest,
+    `Vir.ValidationTest
+  ]
 
 @[default_target]
 lean_exe vir where

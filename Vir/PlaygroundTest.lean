@@ -25,9 +25,22 @@ def addI32Payload : BinInstr :=
   { kind := .add, ty := Ty.i32, lhs := val0, rhs := val1 }
 
 attribute [local simp]
-  Function.IsOk Block.IsOk Block.IsOk.check Val.IsOk
+  Function.IsOk Block.IsOk Val.IsOk
   Function.instr? Function.validationCtx
   Function.val? Function.block?
+  Function.entryBlock Function.blockIds
+  Function.instrSuccessors Function.blockSuccessors Function.cfg
+  Function.InstrLocationIndex.find? Function.InstrLocationIndex.insert
+  Function.addInstrLocationsFrom Function.addBlockInstrLocationsFrom
+  Function.instrLocationIndex Function.operandDominatesUseAt
+  Function.instrOperandsDominateUseAt
+  Function.operandsDominateUsesInBlockFrom Function.operandsDominateUsesInBlock
+  Function.operandsDominateUsesInBlocksFrom Function.operandsDominateUses
+  DomTree.build DomTree.dominates DomTree.dominatorsOf
+  DomTree.initial DomTree.stepNode
+  DomTree.setSingleton DomTree.intersect
+  Data.Digraph.fromOutEdgesFn Data.Digraph.insertNode Data.Digraph.insertEdge
+  Data.Digraph.empty Data.Digraph.outEdges Data.Digraph.inEdges
   Instr.IsOk Instr.withPayload InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
   Instr.opers Val.ty Const.ty Const.IsOk Ty.IsOk Ty.IsInt
   retInstr addInstr addI32Payload val0 val1 val2 val3 i32Const0 i32Const1
@@ -105,9 +118,13 @@ def returnI32BlockFunction : Function :=
 
 example : returnI32Block.IsOk returnI32BlockFunction := by
   simp [returnI32BlockFunction, returnI32Block]
+  exact ⟨True, trivial⟩
 
-example : returnI32BlockFunction.IsOk := by
+example : returnI32BlockFunction.IsOk (DomTree.build returnI32BlockFunction) := by
   simp [returnI32BlockFunction, returnI32Block]
+  constructor
+  · rfl
+  · exact ⟨True, trivial⟩
 
 def missingTerminatorBlock : Block :=
   { name := none
