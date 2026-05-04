@@ -90,17 +90,12 @@ def Digraph.stateEq [Id α] [BEq β] (g : Digraph α)
     (left right : ExtTreeMap α β) : Bool :=
   g.nodes.all fun node => left.get? node == right.get? node
 
-def Digraph.stepAllInOrder [Id α] (_g : Digraph α) (order : List α)
-    (state : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
-    ExtTreeMap α β :=
-  order.foldl
-    (fun state node => state.insert node (stepNode node state))
-    state
-
 def Digraph.stepAll [Id α] (g : Digraph α)
     (state : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
     ExtTreeMap α β :=
-  g.stepAllInOrder g.reversePostOrder state stepNode
+  g.reversePostOrder.foldl
+    (fun state node => state.insert node (stepNode node state))
+    state
 
 private def Digraph.fixedPointFrom [Id α] [BEq β] (g : Digraph α)
     (stepNode : α → ExtTreeMap α β → β) :
@@ -119,7 +114,45 @@ def Digraph.fixedPoint [Id α] [BEq β] (g : Digraph α) (fuel : Nat)
   fixedPointFrom g stepNode fuel initial
 
 /--
-Run `stepNode` until it reaches a stable state.  Termination is justified by a
+Generic fixed-point recursion associated with a graph analysis. Termination is
+justified by a caller-provided measure that strictly decreases on every
+non-stable step.
+
+The `Digraph` receiver keeps this helper near the graph iteration API, but the
+state itself is intentionally generic so analyses can choose a proof-friendly
+representation.
+-/
+def Digraph.fixedPointByMeasureState [Id α] (g : Digraph α)
+    (initial : σ) (step : σ → σ) (stateEq : σ → σ → Bool)
+    (measure : σ → Nat) (invariant : σ → Prop)
+    (initialInvariant : invariant initial)
+    (preservesInvariant : ∀ state, invariant state → invariant (step state))
+    (decreases :
+      ∀ state,
+        invariant state →
+        stateEq state (step state) ≠ true →
+        measure (step state) < measure state) :
+    { state : σ // stateEq state (step state) = true } :=
+  let next := step initial
+  if h : stateEq initial next then
+    let _ := h
+    ⟨initial, h⟩
+  else
+    g.fixedPointByMeasureState
+      (initial := next)
+      (step := step)
+      (stateEq := stateEq)
+      (measure := measure)
+      (invariant := invariant)
+      (initialInvariant := preservesInvariant initial initialInvariant)
+      (preservesInvariant := preservesInvariant)
+      (decreases := decreases)
+termination_by measure initial
+decreasing_by
+  exact decreases initial initialInvariant h
+
+/--
+Run `stepNode` until it reaches a stable state. Termination is justified by a
 caller-provided measure that strictly decreases on every non-stable step.
 -/
 def Digraph.fixedPointByMeasure [Id α] [BEq β] (g : Digraph α)
@@ -136,42 +169,14 @@ def Digraph.fixedPointByMeasure [Id α] [BEq β] (g : Digraph α)
         g.stateEq state (g.stepAll state stepNode) ≠ true →
         measure (g.stepAll state stepNode) < measure state) :
     { state : ExtTreeMap α β // g.stateEq state (g.stepAll state stepNode) = true } :=
-  let next := g.stepAll initial stepNode
-  if h : g.stateEq initial next then
-    let _ := h
-    ⟨initial, h⟩
-  else
-    g.fixedPointByMeasure next stepNode measure invariant
-      (preservesInvariant initial initialInvariant) preservesInvariant decreases
-termination_by measure initial
-decreasing_by
-  exact decreases initial initialInvariant h
-
-/--
-Generic fixed-point recursion associated with a graph analysis.  Termination is
-justified by a caller-provided measure that strictly decreases on every
-non-stable step.
--/
-def Digraph.fixedPointByMeasureState [Id α] (_g : Digraph α)
-    (initial : σ) (step : σ → σ) (stateEq : σ → σ → Bool)
-    (measure : σ → Nat) (invariant : σ → Prop)
-    (initialInvariant : invariant initial)
-    (preservesInvariant : ∀ state, invariant state → invariant (step state))
-    (decreases :
-      ∀ state,
-        invariant state →
-        stateEq state (step state) ≠ true →
-        measure (step state) < measure state) :
-    { state : σ // stateEq state (step state) = true } :=
-  let next := step initial
-  if h : stateEq initial next then
-    let _ := h
-    ⟨initial, h⟩
-  else
-    _g.fixedPointByMeasureState next step stateEq measure invariant
-      (preservesInvariant initial initialInvariant) preservesInvariant decreases
-termination_by measure initial
-decreasing_by
-  exact decreases initial initialInvariant h
+  g.fixedPointByMeasureState
+    (initial := initial)
+    (step := fun state => g.stepAll state stepNode)
+    (stateEq := fun left right => g.stateEq left right)
+    (measure := measure)
+    (invariant := invariant)
+    (initialInvariant := initialInvariant)
+    (preservesInvariant := preservesInvariant)
+    (decreases := decreases)
 
 end Vir.Data

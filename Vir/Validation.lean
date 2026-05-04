@@ -20,6 +20,8 @@ def operandsDominateUsesInBlockFrom (f : Function)
   | instrId :: rest, instrIndex =>
       (match f.instr? instrId with
        | some instr =>
+           -- Check the location as we walk the function so a stale or mismatched
+           -- `InstrDomTree` cannot validate operand dominance by accident.
            instrDomTree.location? instrId == some { block := blockId, index := instrIndex } &&
            instrOperandsDominateUse instrDomTree instrId instr
        | none => false) &&

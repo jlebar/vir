@@ -22,6 +22,8 @@ namespace InstrLocationIndex
 def find? (index : InstrLocationIndex) (id : ValId) : Option InstrLocation :=
   index.entries.getD id.toNat none
 
+-- The entries array is sized from `Function.vals`; out-of-range instruction IDs
+-- cannot correspond to valid values in the function, so they are ignored here.
 private def insert (index : InstrLocationIndex) (id : ValId)
     (location : InstrLocation) : InstrLocationIndex :=
   if h : id.toNat < index.entries.size then
@@ -53,17 +55,17 @@ private def addInstrLocationsFrom (blockId : BlockId) :
       let index := index.insert instrId { block := blockId, index := instrIndex }
       addInstrLocationsFrom blockId index rest (instrIndex + 1)
 
-private def addBlockInstrLocationsFrom (f : Function) :
+private def addBlockInstrLocationsFrom :
     InstrLocationIndex → List (Option Block) → Nat → InstrLocationIndex
   | index, [], _ => index
   | index, none :: rest, blockIndex =>
-      addBlockInstrLocationsFrom f index rest (blockIndex + 1)
+      addBlockInstrLocationsFrom index rest (blockIndex + 1)
   | index, some block :: rest, blockIndex =>
       let index := addInstrLocationsFrom ⟨blockIndex⟩ index block.instrs.toList 0
-      addBlockInstrLocationsFrom f index rest (blockIndex + 1)
+      addBlockInstrLocationsFrom index rest (blockIndex + 1)
 
 private def buildLocations (f : Function) : InstrLocationIndex :=
-  addBlockInstrLocationsFrom f
+  addBlockInstrLocationsFrom
     { entries := Array.replicate f.vals.size none }
     f.blocks.toList
     0
@@ -79,13 +81,14 @@ def buildFromFunction (f : Function) : InstrDomTree :=
 def location? (tree : InstrDomTree) (id : ValId) : Option InstrLocation :=
   tree.locations.find? id
 
-def dominates (tree : InstrDomTree) (dominates use : ValId) : Bool :=
-  match tree.location? dominates, tree.location? use with
-  | some dominatesLoc, some useLoc =>
-      if dominatesLoc.block = useLoc.block then
-        dominatesLoc.index < useLoc.index
+def dominates (tree : InstrDomTree) (defId use : ValId) : Bool :=
+  match tree.location? defId, tree.location? use with
+  | some defLoc, some useLoc =>
+      if defLoc.block = useLoc.block then
+        -- Within a block, a definition dominates only later instructions.
+        defLoc.index < useLoc.index
       else
-        tree.domTree.dominates dominatesLoc.block useLoc.block
+        tree.domTree.dominates defLoc.block useLoc.block
   | _, _ => false
 
 def valDominatesInstrUse (tree : InstrDomTree) (operand use : ValId) : Bool :=
