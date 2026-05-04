@@ -30,15 +30,14 @@ attribute [local simp]
   Function.val? Function.block?
   Function.entryBlock Function.blockIds
   Function.instrSuccessors Function.blockSuccessors Function.cfg
-  Function.InstrLocationIndex.find? Function.InstrLocationIndex.insert
-  Function.addInstrLocationsFrom Function.addBlockInstrLocationsFrom
-  Function.instrLocationIndex Function.operandDominatesUseAt
-  Function.instrOperandsDominateUseAt
+  InstrDomTree.InstrLocationIndex.find?
+  InstrDomTree.build
+  InstrDomTree.buildFromFunction
+  InstrDomTree.location? InstrDomTree.dominates InstrDomTree.valDominatesInstrUse
+  Function.instrOperandsDominateUse
   Function.operandsDominateUsesInBlockFrom Function.operandsDominateUsesInBlock
   Function.operandsDominateUsesInBlocksFrom Function.operandsDominateUses
   DomTree.build DomTree.dominates DomTree.dominatorsOf
-  DomTree.initial DomTree.stepNode
-  DomTree.setSingleton DomTree.intersect
   Data.Digraph.fromOutEdgesFn Data.Digraph.insertNode Data.Digraph.insertEdge
   Data.Digraph.empty Data.Digraph.outEdges Data.Digraph.inEdges
   Instr.IsOk Instr.withPayload InstrClass.IsOkImpl InstrClass.opers InstrClass.IsTerminator InstrClass.ty
@@ -116,12 +115,17 @@ def returnI32BlockFunction : Function :=
     blocks := #[some returnI32Block]
     vals := #[some i32Const0, some (.instr (retInstr val0))] }
 
+def returnI32BlockInstrDomTree : InstrDomTree :=
+  { function := returnI32BlockFunction
+    domTree := { cfg := returnI32BlockFunction.cfg, dominators := ∅ }
+    locations := { entries := #[none, some { block := ⟨0⟩, index := 0 }] } }
+
 example : returnI32Block.IsOk returnI32BlockFunction := by
   simp [returnI32BlockFunction, returnI32Block]
   exact ⟨True, trivial⟩
 
-example : returnI32BlockFunction.IsOk (DomTree.build returnI32BlockFunction) := by
-  simp [returnI32BlockFunction, returnI32Block]
+example : returnI32BlockFunction.IsOk returnI32BlockInstrDomTree := by
+  simp [returnI32BlockFunction, returnI32Block, returnI32BlockInstrDomTree]
   constructor
   · rfl
   · exact ⟨True, trivial⟩

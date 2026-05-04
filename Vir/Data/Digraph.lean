@@ -23,6 +23,9 @@ def Digraph.empty [Id α] : Digraph α :=
     outs := ∅
     ins := ∅ }
 
+instance [Id α] : EmptyCollection (Digraph α) :=
+  ⟨Digraph.empty⟩
+
 def Digraph.insertNode [Id α] (g : Digraph α) (node : α) : Digraph α :=
   { nodes := g.nodes.insert node
     outs := g.outs.insertIfNew node ∅
@@ -40,7 +43,7 @@ def Digraph.fromOutEdgesFn [Id α] (nodes : List α) (outEdgesFn : α → List �
       outEdgesFn node |>.foldl
         (fun g dst => g.insertEdge node dst)
         (g.insertNode node))
-    Digraph.empty
+    ∅
 
 /-!
 Edges outgoing from a node.
@@ -87,23 +90,88 @@ def Digraph.stateEq [Id α] [BEq β] (g : Digraph α)
     (left right : ExtTreeMap α β) : Bool :=
   g.nodes.all fun node => left.get? node == right.get? node
 
+def Digraph.stepAllInOrder [Id α] (_g : Digraph α) (order : List α)
+    (state : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
+    ExtTreeMap α β :=
+  order.foldl
+    (fun state node => state.insert node (stepNode node state))
+    state
+
 def Digraph.stepAll [Id α] (g : Digraph α)
     (state : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
     ExtTreeMap α β :=
-  g.reversePostOrder.foldl
-    (fun state node => state.insert node (stepNode node state))
-    state
+  g.stepAllInOrder g.reversePostOrder state stepNode
+
+private def Digraph.fixedPointFrom [Id α] [BEq β] (g : Digraph α)
+    (stepNode : α → ExtTreeMap α β → β) :
+    Nat → ExtTreeMap α β → Option (ExtTreeMap α β)
+  | 0, _ => none
+  | fuel' + 1, state =>
+    let next := g.stepAll state stepNode
+    if g.stateEq state next then
+      some next
+    else
+      fixedPointFrom g stepNode fuel' next
 
 def Digraph.fixedPoint [Id α] [BEq β] (g : Digraph α) (fuel : Nat)
     (initial : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β) :
     Option (ExtTreeMap α β) :=
-  match fuel with
-  | 0 => none
-  | fuel' + 1 =>
-    let next := g.stepAll initial stepNode
-    if g.stateEq initial next then
-      some next
-    else
-      g.fixedPoint fuel' next stepNode
+  fixedPointFrom g stepNode fuel initial
+
+/--
+Run `stepNode` until it reaches a stable state.  Termination is justified by a
+caller-provided measure that strictly decreases on every non-stable step.
+-/
+def Digraph.fixedPointByMeasure [Id α] [BEq β] (g : Digraph α)
+    (initial : ExtTreeMap α β) (stepNode : α → ExtTreeMap α β → β)
+    (measure : ExtTreeMap α β → Nat) (invariant : ExtTreeMap α β → Prop)
+    (initialInvariant : invariant initial)
+    (preservesInvariant :
+      ∀ state,
+        invariant state →
+        invariant (g.stepAll state stepNode))
+    (decreases :
+      ∀ state,
+        invariant state →
+        g.stateEq state (g.stepAll state stepNode) ≠ true →
+        measure (g.stepAll state stepNode) < measure state) :
+    { state : ExtTreeMap α β // g.stateEq state (g.stepAll state stepNode) = true } :=
+  let next := g.stepAll initial stepNode
+  if h : g.stateEq initial next then
+    let _ := h
+    ⟨initial, h⟩
+  else
+    g.fixedPointByMeasure next stepNode measure invariant
+      (preservesInvariant initial initialInvariant) preservesInvariant decreases
+termination_by measure initial
+decreasing_by
+  exact decreases initial initialInvariant h
+
+/--
+Generic fixed-point recursion associated with a graph analysis.  Termination is
+justified by a caller-provided measure that strictly decreases on every
+non-stable step.
+-/
+def Digraph.fixedPointByMeasureState [Id α] (_g : Digraph α)
+    (initial : σ) (step : σ → σ) (stateEq : σ → σ → Bool)
+    (measure : σ → Nat) (invariant : σ → Prop)
+    (initialInvariant : invariant initial)
+    (preservesInvariant : ∀ state, invariant state → invariant (step state))
+    (decreases :
+      ∀ state,
+        invariant state →
+        stateEq state (step state) ≠ true →
+        measure (step state) < measure state) :
+    { state : σ // stateEq state (step state) = true } :=
+  let next := step initial
+  if h : stateEq initial next then
+    let _ := h
+    ⟨initial, h⟩
+  else
+    _g.fixedPointByMeasureState next step stateEq measure invariant
+      (preservesInvariant initial initialInvariant) preservesInvariant decreases
+termination_by measure initial
+decreasing_by
+  exact decreases initial initialInvariant h
 
 end Vir.Data

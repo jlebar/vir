@@ -10,6 +10,7 @@ import Vir.Val
 import Vir.Block
 import Vir.Function
 import Vir.DomTree
+import Vir.InstrDomTree
 import Vir.Validation
 
 /-!

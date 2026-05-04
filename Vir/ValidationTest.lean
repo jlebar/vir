@@ -39,7 +39,19 @@ def dominatingOperandFunction : Function :=
 
 example :
     dominatingOperandFunction.operandsDominateUses
-      (DomTree.build dominatingOperandFunction) = true := by
+      (InstrDomTree.buildFromFunction dominatingOperandFunction) = true := by
+  native_decide
+
+def dominatingInstrDomTree : InstrDomTree :=
+  InstrDomTree.buildFromFunction dominatingOperandFunction
+
+example : dominatingInstrDomTree.dominates val2 val3 = true := by
+  native_decide
+
+example : dominatingInstrDomTree.dominates val3 val2 = false := by
+  native_decide
+
+example : dominatingInstrDomTree.dominates val2 val4 = true := by
   native_decide
 
 def nonDominatingOperandFunction : Function :=
@@ -59,7 +71,7 @@ def nonDominatingOperandFunction : Function :=
 
 example :
     nonDominatingOperandFunction.operandsDominateUses
-      (DomTree.build nonDominatingOperandFunction) = false := by
+      (InstrDomTree.buildFromFunction nonDominatingOperandFunction) = false := by
   native_decide
 
 end VirTest
