@@ -14,14 +14,14 @@ A directed graph.  Allows cycles.
 -/
 structure Digraph (α : Type) [Id α] where
   nodes : ExtTreeSet α
-  -- `graph[a]` is the set of nodes that `a` points to.
+  -- `outs[a]` is the set of nodes that `a` points to.
   outs : ExtTreeMap α (ExtTreeSet α)
   ins : ExtTreeMap α (ExtTreeSet α)
 
 def Digraph.empty [Id α] : Digraph α :=
   { nodes := ∅
-    outs := ExtTreeMap.empty
-    ins := ExtTreeMap.empty }
+    outs := ∅
+    ins := ∅ }
 
 def Digraph.insertNode [Id α] (g : Digraph α) (node : α) : Digraph α :=
   { nodes := g.nodes.insert node
@@ -31,18 +31,16 @@ def Digraph.insertNode [Id α] (g : Digraph α) (node : α) : Digraph α :=
 def Digraph.insertEdge [Id α] (g : Digraph α) (src dst : α) : Digraph α :=
   let g := g.insertNode src |>.insertNode dst
   { nodes := g.nodes
-    outs := g.outs.alter src fun edges? => some ((edges?.getD ∅).insert dst)
-    ins := g.ins.alter dst fun edges? => some ((edges?.getD ∅).insert src) }
+    outs := g.outs.modify src fun edges => edges.insert dst
+    ins := g.ins.modify dst fun edges => edges.insert src }
 
 def Digraph.fromOutEdgesFn [Id α] (nodes : List α) (outEdgesFn : α → List α) : Digraph α :=
   nodes.foldl
     (fun g node =>
-      let g := g.insertNode node
-      (outEdgesFn node).foldl (fun g dst => g.insertEdge node dst) g)
+      outEdgesFn node |>.foldl
+        (fun g dst => g.insertEdge node dst)
+        (g.insertNode node))
     Digraph.empty
-
-def Digraph.hasEdge [Id α] (g : Digraph α) (a b : α) : Bool :=
-  (g.outs.getD a ∅).contains b
 
 /-!
 Edges outgoing from a node.
@@ -50,14 +48,14 @@ Edges outgoing from a node.
 def Digraph.outEdges [Id α] (g : Digraph α) (a : α) : ExtTreeSet α :=
   g.outs.getD a ∅
 
+def Digraph.hasEdge [Id α] (g : Digraph α) (a b : α) : Bool :=
+  g.outEdges a |>.contains b
+
 /-!
 Edges incoming to a node.
 -/
 def Digraph.inEdges [Id α] (g : Digraph α) (a : α) : ExtTreeSet α :=
   g.ins.getD a ∅
-
-def Digraph.nodeList [Id α] (g : Digraph α) : List α :=
-  g.nodes.toList
 
 def Digraph.reversePostOrderFromMany [Id α] (g : Digraph α) (starts : List α) :
     List α :=
@@ -83,7 +81,7 @@ def Digraph.reversePostOrderFrom [Id α] (g : Digraph α) (start : α) : List α
   g.reversePostOrderFromMany [start]
 
 def Digraph.reversePostOrder [Id α] (g : Digraph α) : List α :=
-  g.reversePostOrderFromMany g.nodeList
+  g.reversePostOrderFromMany g.nodes.toList
 
 def Digraph.stateEq [Id α] [BEq β] (g : Digraph α)
     (left right : ExtTreeMap α β) : Bool :=
