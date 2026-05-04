@@ -1,5 +1,6 @@
 import Vir
 import Vir.IR.TextIR
+import Vir.IR.TextIR.RoundTrip
 
 namespace VirTextIRTest
 
@@ -414,6 +415,98 @@ def expectedCanonicalText : String :=
 example :
     (match TextIR.Function.toTextFromFunction addFunction with
     | .ok text => text == expectedCanonicalText
+    | .error _ => false) = true := by
+  native_decide
+
+def fallbackNameCollisionFunction : Function :=
+  { paramTys := [Ty.i32]
+    paramNames := [some "v2"]
+    returnTy := Ty.i32
+    blocks := #[
+      some { name := some "entry", instrs := #[⟨2⟩, ⟨3⟩] }
+    ]
+    vals := #[
+      some (.param 0 Ty.i32),
+      some (.const (.int (0#32))),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .add,
+        lhs := ⟨0⟩,
+        rhs := ⟨1⟩
+      })),
+      some (.instr (.ret { value := ⟨2⟩ }))
+    ] }
+
+def expectedFallbackCollisionText : String :=
+  "[vir|\n" ++
+  "fn (%v2 : i32) -> i32 {\n" ++
+  "^bb0:\n" ++
+  "    %0 = add i32 %v2, i32 0;\n" ++
+  "    ret %0;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    (match TextIR.Function.toTextFromFunction fallbackNameCollisionFunction with
+    | .ok text => text == expectedFallbackCollisionText
+    | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match TextIR.RoundTrip.throughTextIR fallbackNameCollisionFunction with
+    | .ok f =>
+        f.paramName? 0 == some "v2" &&
+        f.instrName? ⟨2⟩ == none
+    | .error _ => false) = true := by
+  native_decide
+
+def numericValueText : TextIR.Function := [vir|
+fn (%0 : i32) -> i32 {
+  ^entry:
+    %1 = add i32 %0, i32 0;
+    ret %1;
+}
+|]
+
+example :
+    (match numericValueText.toFunction with
+    | .ok f =>
+        f.paramName? 0 == none &&
+        f.instrName? ⟨2⟩ == none
+    | .error _ => false) = true := by
+  native_decide
+
+def unnamedParamAndInstrFunction : Function :=
+  { paramTys := [Ty.i32]
+    paramNames := []
+    returnTy := Ty.i32
+    blocks := #[
+      some { name := some "entry", instrs := #[⟨2⟩, ⟨3⟩] }
+    ]
+    vals := #[
+      some (.param 0 Ty.i32),
+      some (.const (.int (0#32))),
+      some (.instr (.bin {
+        ty := Ty.i32,
+        kind := .add,
+        lhs := ⟨0⟩,
+        rhs := ⟨1⟩
+      })),
+      some (.instr (.ret { value := ⟨2⟩ }))
+    ] }
+
+def expectedUnnamedParamAndInstrText : String :=
+  "[vir|\n" ++
+  "fn (%0 : i32) -> i32 {\n" ++
+  "^bb0:\n" ++
+  "    %1 = add i32 %0, i32 0;\n" ++
+  "    ret %1;\n" ++
+  "}\n" ++
+  "|]"
+
+example :
+    (match TextIR.Function.toTextFromFunction unnamedParamAndInstrFunction with
+    | .ok text => text == expectedUnnamedParamAndInstrText
     | .error _ => false) = true := by
   native_decide
 

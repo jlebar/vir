@@ -66,9 +66,16 @@ def firstDuplicateName? : List String → Option String
 def explicitValNamesUnique (f : Function) : Prop :=
   firstDuplicateName? f.explicitValNames = none
 
+def isNumericName (name : String) : Bool :=
+  name.toNat?.isSome
+
+def explicitValNamesNonNumeric (f : Function) : Prop :=
+  f.explicitValNames.all (fun name => !isNumericName name) = true
+
 def namesOk (f : Function) : Prop :=
   f.paramNames.length ≤ f.paramTys.length ∧
-  f.explicitValNamesUnique
+  f.explicitValNamesUnique ∧
+  f.explicitValNamesNonNumeric
 
 def validationCtx (f : Function) : ValidationCtx :=
   { val? := f.val?

@@ -37,6 +37,7 @@ attribute [local simp]
   Function.IsOk Block.IsOk Val.IsOk
   Function.namesOk
   Function.explicitValNamesUnique Function.explicitValNames
+  Function.explicitValNamesNonNumeric Function.isNumericName
   Function.explicitParamNames Function.explicitInstrNames Function.firstDuplicateName?
   Function.instr? Function.validationCtx
   Function.val? Function.block?
@@ -174,6 +175,7 @@ def namedNonVoidInstrFunction : Function :=
 
 example : namedNonVoidInstrFunction.namesOk := by
   simp [namedNonVoidInstrFunction]
+  native_decide
 
 def duplicateValNameFunction : Function :=
   { paramTys := [Ty.i32]
@@ -188,6 +190,17 @@ def duplicateValNameFunction : Function :=
 
 example : ¬ duplicateValNameFunction.namesOk := by
   simp [duplicateValNameFunction]
+
+def numericValNameFunction : Function :=
+  { paramTys := [Ty.i32]
+    paramNames := [some "0"]
+    returnTy := Ty.i32
+    blocks := #[]
+    vals := #[some i32Param0] }
+
+example : ¬ numericValNameFunction.namesOk := by
+  simp [numericValNameFunction]
+  native_decide
 
 def returnI32Block : Block :=
   { name := none

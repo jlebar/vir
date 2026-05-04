@@ -169,6 +169,9 @@ def addVal
 
 end LowerState
 
+def storedValName? (name : ValName) : Option String :=
+  if Vir.Function.isNumericName name then none else some name
+
 def addParamsFrom :
     Nat → LowerState → List Param → Except Error LowerState
   | _, state, [] => pure state
@@ -248,13 +251,15 @@ def Expr.lowerWithFuel
           let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
           let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
           let instr := Expr.bin kind ty lhsOperand rhsOperand flags
-          let (id, state) ← addExprVal blockName state name? (instr.toIR name? lhs rhs)
+          let instrName? := name?.bind storedValName?
+          let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
           pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
       | .icmp pred ty lhsOperand rhsOperand flags => do
           let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
           let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
           let instr := Expr.icmp pred ty lhsOperand rhsOperand flags
-          let (id, state) ← addExprVal blockName state name? (instr.toIR name? lhs rhs)
+          let instrName? := name?.bind storedValName?
+          let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
           pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
 
 end
@@ -277,11 +282,11 @@ def Instr.lower
   | .assign name expr => do
       let (_, state, instrIds) ← expr.lower blockName blockEnv state (some name)
       pure (state, instrIds)
-  | .br name target => do
+  | .br _ target => do
       let target ← lookupBlock blockEnv target
-      let (id, state) ← state.addVal (some name) (.instr (.br { target }))
+      let (id, state) ← state.addVal none (.instr (.br { target }))
       pure (state, [id])
-  | .switch name value defaultTarget targets => do
+  | .switch _ value defaultTarget targets => do
       let (value, state, valueInstrs) ← value.lower blockName blockEnv state
       let defaultTarget ← lookupBlock blockEnv defaultTarget
       let (state, targetPairs, caseInstrs) ←
@@ -291,12 +296,12 @@ def Instr.lower
             let (value, state, valueInstrs) ← pair.1.lower blockName blockEnv state
             let target ← lookupBlock blockEnv pair.2
             pure (state, pairs ++ [(value, target)], instrs ++ valueInstrs))
-      let (id, state) ← state.addVal (some name)
+      let (id, state) ← state.addVal none
         (.instr (.switch { value, defaultTarget, targets := targetPairs.toArray }))
       pure (state, valueInstrs ++ caseInstrs ++ [id])
-  | .ret name value => do
+  | .ret _ value => do
       let (value, state, valueInstrs) ← value.lower blockName blockEnv state
-      let (id, state) ← state.addVal (some name) (.instr (.ret { value }))
+      let (id, state) ← state.addVal none (.instr (.ret { value }))
       pure (state, valueInstrs ++ [id])
 
 def Block.lowerInstrs
@@ -337,7 +342,7 @@ def Function.toIR (f : Function) : Except Error Vir.Function := do
   pure {
     name := f.name
     paramTys := f.params.map Param.ty
-    paramNames := f.params.map fun param => some param.name
+    paramNames := f.params.map fun param => storedValName? param.name
     returnTy := f.returnTy
     blocks := blocks.toArray
     vals := state.vals.map some |>.toArray
@@ -350,10 +355,10 @@ def idName (namePrefix : String) (id : Nat) : String :=
   s!"{namePrefix}{id}"
 
 def fallbackParamName (index : Nat) : ValName :=
-  idName "arg" index
+  toString index
 
 def fallbackInstrName (id : ValId) : ValName :=
-  idName "v" id.toNat
+  toString id.toNat
 
 def blockName (id : BlockId) : BlockName :=
   idName "bb" id.toNat
@@ -370,14 +375,80 @@ def indexedFrom (next : Nat) : List α → List (Nat × α)
   | [] => []
   | value :: rest => (next, value) :: indexedFrom (next + 1) rest
 
-def Function.valNameFor (f : Vir.Function) (id : ValId) : ValName :=
+def freshNumericNameWithFuel (fuel : Nat) (used : List String) (next : Nat) :
+    String :=
+  match fuel with
+  | 0 => toString next
+  | fuel + 1 =>
+      let name := toString next
+      if used.contains name then
+        freshNumericNameWithFuel fuel used (next + 1)
+      else
+        name
+
+def freshNumericName (used : List String) (next : Nat) : String :=
+  freshNumericNameWithFuel (used.length + 1) used next
+
+structure NameEnv where
+  params : List (Nat × ValName)
+  vals : List (ValId × ValName)
+  deriving Repr
+
+namespace NameEnv
+
+def paramName? (env : NameEnv) (index : Nat) : Option ValName :=
+  match env.params.find? (fun entry => entry.1 == index) with
+  | some entry => some entry.2
+  | none => none
+
+def valName? (env : NameEnv) (id : ValId) : Option ValName :=
+  match env.vals.find? (fun entry => entry.1.toNat == id.toNat) with
+  | some entry => some entry.2
+  | none => none
+
+end NameEnv
+
+def Function.paramNameEnvFromIR (f : Vir.Function) :
+    List (Nat × ValName) × List String :=
+  indexedFrom 0 f.paramTys |>.foldl
+    (init := ([], []))
+    (fun (names, used) entry =>
+      let name :=
+        match f.paramName? entry.1 with
+        | some name => name
+        | none => freshNumericName used used.length
+      let used := if Vir.Function.isNumericName name then used ++ [name] else used
+      (names ++ [(entry.1, name)], used))
+
+def Function.instrNameEnvFromIR (f : Vir.Function) (used : List String) :
+    List (ValId × ValName) × List String :=
+  indexedSomes f.vals |>.foldl
+    (init := ([], used))
+    (fun (names, used) entry =>
+      match entry.2 with
+      | .instr instr =>
+          let id : ValId := ⟨entry.1⟩
+          let name :=
+            match instr.name? with
+            | some name => name
+            | none => freshNumericName used used.length
+          let used := if Vir.Function.isNumericName name then used ++ [name] else used
+          (names ++ [(id, name)], used)
+      | _ => (names, used))
+
+def Function.nameEnvFromIR (f : Vir.Function) : NameEnv :=
+  let (params, used) := Function.paramNameEnvFromIR f
+  let (vals, _) := Function.instrNameEnvFromIR f used
+  { params, vals }
+
+def Function.valNameFor (names : NameEnv) (f : Vir.Function) (id : ValId) : ValName :=
   match f.val? id with
   | some (.param index _) =>
-      match f.paramName? index with
+      match names.paramName? index with
       | some name => name
       | none => fallbackParamName index
   | some (.instr _) =>
-      match f.instrName? id with
+      match names.valName? id with
       | some name => name
       | none => fallbackInstrName id
   | _ => fallbackInstrName id
@@ -387,22 +458,22 @@ def Function.valTyFor (f : Vir.Function) (id : ValId) : Ty :=
   | some val => val.ty
   | none => Ty.void
 
-def Function.operandFor (f : Vir.Function) (id : ValId) : Operand :=
+def Function.operandFor (names : NameEnv) (f : Vir.Function) (id : ValId) : Operand :=
   match f.val? id with
   | some (.const c) => .const c
-  | _ => .ref (Function.valNameFor f id)
+  | _ => .ref (Function.valNameFor names f id)
 
 def Function.blockNameFor (id : BlockId) : BlockName :=
   blockName id
 
 def Instr.fromIR
-    (f : Vir.Function) (id : ValId) (instr : Vir.Instr) :
+    (names : NameEnv) (f : Vir.Function) (id : ValId) (instr : Vir.Instr) :
     TextIR.Instr :=
   match instr with
   | .bin instr =>
-      .assign (Function.valNameFor f id) <|
+      .assign (Function.valNameFor names f id) <|
         .bin instr.kind instr.ty
-          (Function.operandFor f instr.lhs) (Function.operandFor f instr.rhs)
+          (Function.operandFor names f instr.lhs) (Function.operandFor names f instr.rhs)
           {
             nuw := instr.nuw,
             nsw := instr.nsw,
@@ -410,34 +481,35 @@ def Instr.fromIR
             disjoint := instr.disjoint
           }
   | .icmp instr =>
-      .assign (Function.valNameFor f id) <|
+      .assign (Function.valNameFor names f id) <|
         .icmp instr.pred (Function.valTyFor f instr.lhs)
-          (Function.operandFor f instr.lhs) (Function.operandFor f instr.rhs)
+          (Function.operandFor names f instr.lhs) (Function.operandFor names f instr.rhs)
           { samesign := instr.samesign }
   | .br instr =>
-      .br (fallbackInstrName id) (Function.blockNameFor instr.target)
+      .br (Function.valNameFor names f id) (Function.blockNameFor instr.target)
   | .switch instr =>
-      .switch (fallbackInstrName id) (Function.operandFor f instr.value)
+      .switch (Function.valNameFor names f id) (Function.operandFor names f instr.value)
         (Function.blockNameFor instr.defaultTarget)
         (instr.targets.toList.map fun pair =>
-          (Function.operandFor f pair.1, Function.blockNameFor pair.2))
+          (Function.operandFor names f pair.1, Function.blockNameFor pair.2))
   | .ret instr =>
-      .ret (fallbackInstrName id) (Function.operandFor f instr.value)
+      .ret (Function.valNameFor names f id) (Function.operandFor names f instr.value)
 
 def Block.fromIR
-    (f : Vir.Function) (id : BlockId) (block : Vir.Block) :
+    (names : NameEnv) (f : Vir.Function) (id : BlockId) (block : Vir.Block) :
     Except Error TextIR.Block := do
   let instrs ← block.instrs.toList.mapM fun instrId => do
     match f.instr? instrId with
-    | some instr => pure <| Instr.fromIR f instrId instr
+    | some instr => pure <| Instr.fromIR names f instrId instr
     | none => throw <| .expectedInstr instrId
   pure { name := blockName id, instrs }
 
 def Function.fromIR (f : Vir.Function) : Except Error TextIR.Function := do
+  let names := Function.nameEnvFromIR f
   let params := indexedFrom 0 f.paramTys |>.map fun entry =>
-    { name := f.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 }
+    { name := names.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 }
   let blocks ← indexedSomes f.blocks |>.mapM fun entry =>
-    Block.fromIR f ⟨entry.1⟩ entry.2
+    Block.fromIR names f ⟨entry.1⟩ entry.2
   pure { name := f.name, params, returnTy := f.returnTy, consts := [], blocks }
 
 def Function.fromFunction (f : Vir.Function) : Except Error TextIR.Function :=
@@ -578,6 +650,7 @@ syntax "i64" : vir_ty
 
 declare_syntax_cat vir_val
 syntax "%" ident : vir_val
+syntax "%" num : vir_val
 
 declare_syntax_cat vir_block_ref
 syntax "^" ident : vir_block_ref
@@ -670,6 +743,7 @@ def natTerm (n : Nat) : TSyntax `term :=
 
 def valNameFrom : Syntax → MacroM String
   | `(vir_val| %$id:ident) => pure id.getId.toString
+  | `(vir_val| %$value:num) => pure (toString value.getNat)
   | stx => Macro.throwErrorAt stx "expected value name"
 
 def blockNameFrom : Syntax → MacroM String
