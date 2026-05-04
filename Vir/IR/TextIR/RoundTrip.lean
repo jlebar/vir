@@ -194,6 +194,96 @@ theorem some_mem_of_mem_indexedSomes
     some entry.2 ∈ items.toList :=
   some_mem_of_mem_indexedSomesFrom h
 
+theorem mem_indexedSomesFrom_of_get?_eq_some
+    {α : Type} {items : List (Option α)} {value : α} :
+    ∀ (start index : Nat), items[index]? = some (some value) →
+      (start + index, value) ∈ indexedSomesFrom start items := by
+  induction items with
+  | nil =>
+      intro _ index h
+      cases index <;> simp at h
+  | cons item rest ih =>
+      intro start index h
+      cases index with
+      | zero =>
+          cases item with
+          | none => simp at h
+          | some head =>
+              simp at h
+              subst h
+              simp [indexedSomesFrom]
+      | succ index =>
+          have hRest : (start + 1 + index, value) ∈ indexedSomesFrom (start + 1) rest := by
+            apply ih (start + 1) index
+            simpa using h
+          have hEq : start + (index + 1) = start + 1 + index := by
+            rw [Nat.add_assoc, Nat.add_comm index 1, ← Nat.add_assoc]
+          cases item with
+          | none =>
+              simp [indexedSomesFrom]
+              simpa [hEq] using hRest
+          | some _ =>
+              rw [indexedSomesFrom]
+              exact List.Mem.tail _ (by simpa [hEq] using hRest)
+
+theorem getElem?_eq_some_of_getD_eq_some
+    {α : Type} {items : Array (Option α)} {index : Nat} {value : α}
+    (h : items.getD index none = some value) :
+    items[index]? = some (some value) := by
+  by_cases hlt : index < items.size
+  · have hgetD : items.getD index none = items[index] := by
+      simp [Array.getD, hlt]
+    rw [hgetD] at h
+    rw [Array.getElem?_eq_some_iff]
+    exact ⟨hlt, h⟩
+  · have hgetD : items.getD index none = none := by
+      simp [Array.getD, hlt]
+    rw [hgetD] at h
+    cases h
+
+theorem mem_indexedSomes_of_getD_eq_some
+    {α : Type} {items : Array (Option α)} {index : Nat} {value : α}
+    (h : items.getD index none = some value) :
+    (index, value) ∈ indexedSomes items := by
+  have hGet : items[index]? = some (some value) :=
+    getElem?_eq_some_of_getD_eq_some h
+  unfold indexedSomes
+  have hMem :=
+    mem_indexedSomesFrom_of_get?_eq_some (items := items.toList) (value := value) 0 index
+      (by simpa [Array.getElem?_toList] using hGet)
+  simpa using hMem
+
+theorem block_mem_of_blockIdOk
+    {f : Vir.Function} {id : BlockId}
+    (h : f.validationCtx.blockIdOk id) :
+    ∃ block, (id.toNat, block) ∈ indexedSomes f.blocks := by
+  unfold ValidationCtx.blockIdOk at h
+  unfold Function.validationCtx Function.block? at h
+  cases hBlock : f.blocks.getD id.toNat none with
+  | none => simp [hBlock] at h
+  | some block =>
+      exact ⟨block, mem_indexedSomes_of_getD_eq_some hBlock⟩
+
+theorem br_target_mem_of_isOk
+    {f : Vir.Function} {instr : BrInstr}
+    (h : InstrClass.IsOkImpl instr f.validationCtx) :
+    ∃ block, (instr.target.toNat, block) ∈ indexedSomes f.blocks :=
+  block_mem_of_blockIdOk h
+
+theorem switch_default_mem_of_isOk
+    {f : Vir.Function} {instr : SwitchInstr}
+    (h : InstrClass.IsOkImpl instr f.validationCtx) :
+    ∃ block, (instr.defaultTarget.toNat, block) ∈ indexedSomes f.blocks :=
+  block_mem_of_blockIdOk h.2.1
+
+theorem switch_target_mem_of_isOk
+    {f : Vir.Function} {instr : SwitchInstr} {pair : ValId × BlockId}
+    (h : InstrClass.IsOkImpl instr f.validationCtx)
+    (hMem : pair ∈ instr.targets) :
+    ∃ block, (pair.2.toNat, block) ∈ indexedSomes f.blocks := by
+  have hPair := h.2.2 pair hMem
+  exact block_mem_of_blockIdOk hPair.2
+
 theorem indexed_blocks_ok_of_valid
     {f : Vir.Function} {instrDomTree : InstrDomTree}
     (hValid : f.IsOk instrDomTree) :
