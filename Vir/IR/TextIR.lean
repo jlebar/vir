@@ -495,21 +495,36 @@ def Instr.fromIR
   | .ret instr =>
       .ret (Function.valNameFor names f id) (Function.operandFor names f instr.value)
 
+def instrsFromIR (names : NameEnv) (f : Vir.Function) : List ValId → Except Error (List Instr)
+  | [] => pure []
+  | instrId :: rest => do
+      let instr ←
+        match f.instr? instrId with
+        | some instr => pure instr
+        | none => throw <| .expectedInstr instrId
+      let instrs ← instrsFromIR names f rest
+      pure <| Instr.fromIR names f instrId instr :: instrs
+
 def Block.fromIR
     (names : NameEnv) (f : Vir.Function) (id : BlockId) (block : Vir.Block) :
     Except Error TextIR.Block := do
-  let instrs ← block.instrs.toList.mapM fun instrId => do
-    match f.instr? instrId with
-    | some instr => pure <| Instr.fromIR names f instrId instr
-    | none => throw <| .expectedInstr instrId
+  let instrs ← instrsFromIR names f block.instrs.toList
   pure { name := blockName id, instrs }
+
+def blocksFromIR
+    (names : NameEnv) (f : Vir.Function) : List (Nat × Vir.Block) →
+    Except Error (List TextIR.Block)
+  | [] => pure []
+  | entry :: rest => do
+      let block ← Block.fromIR names f ⟨entry.1⟩ entry.2
+      let blocks ← blocksFromIR names f rest
+      pure <| block :: blocks
 
 def Function.fromIR (f : Vir.Function) : Except Error TextIR.Function := do
   let names := Function.nameEnvFromIR f
   let params := indexedFrom 0 f.paramTys |>.map fun entry =>
     { name := names.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 }
-  let blocks ← indexedSomes f.blocks |>.mapM fun entry =>
-    Block.fromIR names f ⟨entry.1⟩ entry.2
+  let blocks ← blocksFromIR names f (indexedSomes f.blocks)
   pure { name := f.name, params, returnTy := f.returnTy, consts := [], blocks }
 
 def Function.fromFunction (f : Vir.Function) : Except Error TextIR.Function :=

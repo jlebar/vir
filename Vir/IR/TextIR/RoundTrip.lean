@@ -85,6 +85,160 @@ semantic equivalence relation.
 def SameCanonicalText (left right : Vir.Function) : Prop :=
   TextIR.Function.fromIR left = TextIR.Function.fromIR right
 
+theorem instr_mapM_exists_of_block_isOk
+    {f : Vir.Function} {block : Vir.Block}
+    (h : block.IsOk f) :
+    ∃ instrs : List Vir.Instr, block.instrs.toList.mapM f.instr? = some instrs := by
+  unfold Vir.Block.IsOk at h
+  rcases h with ⟨ok, hres, _hok⟩
+  cases hmap : block.instrs.toList.mapM f.instr? with
+  | none => simp [hmap] at hres
+  | some instrs => exact ⟨instrs, rfl⟩
+
+theorem all_instr_exists_of_mapM_some
+    {ids : List ValId} {f : Vir.Function} {instrs : List Vir.Instr}
+    (h : ids.mapM f.instr? = some instrs) :
+    ∀ id ∈ ids, ∃ instr, f.instr? id = some instr := by
+  induction ids generalizing instrs with
+  | nil => simp
+  | cons head rest ih =>
+      intro id hid
+      rw [List.mapM_cons] at h
+      cases hHead : f.instr? head with
+      | none => simp [hHead] at h
+      | some headInstr =>
+          cases hRest : rest.mapM f.instr? with
+          | none => simp [hHead, hRest] at h
+          | some restInstrs =>
+              simp [hHead, hRest] at h
+              subst h
+              simp at hid
+              cases hid with
+              | inl hidHead =>
+                  subst hidHead
+                  exact ⟨headInstr, hHead⟩
+              | inr hidRest =>
+                  exact ih hRest id hidRest
+
+theorem instrsFromIR_exists_of_all_instrs
+    {ids : List ValId} {names : NameEnv} {f : Vir.Function}
+    (h : ∀ id ∈ ids, ∃ instr, f.instr? id = some instr) :
+    ∃ textInstrs, instrsFromIR names f ids = Except.ok textInstrs := by
+  induction ids with
+  | nil => exact ⟨[], rfl⟩
+  | cons id rest ih =>
+      rcases h id (by simp) with ⟨instr, hInstr⟩
+      have hRest : ∀ restId ∈ rest, ∃ instr, f.instr? restId = some instr := by
+        intro restId hMem
+        exact h restId (by simp [hMem])
+      rcases ih hRest with ⟨textRest, hTextRest⟩
+      refine ⟨Instr.fromIR names f id instr :: textRest, ?_⟩
+      rw [instrsFromIR, hInstr, hTextRest]
+      rfl
+
+theorem block_fromIR_exists_of_isOk
+    {f : Vir.Function} {id : BlockId} {block : Vir.Block} {names : NameEnv}
+    (h : block.IsOk f) :
+    ∃ textBlock, TextIR.Block.fromIR names f id block = Except.ok textBlock := by
+  rcases instr_mapM_exists_of_block_isOk h with ⟨instrs, hmap⟩
+  have hAll := all_instr_exists_of_mapM_some hmap
+  rcases instrsFromIR_exists_of_all_instrs (names := names) (f := f) hAll with
+    ⟨textInstrs, hTextInstrs⟩
+  refine ⟨{ name := blockName id, instrs := textInstrs }, ?_⟩
+  rw [TextIR.Block.fromIR, hTextInstrs]
+  rfl
+
+theorem blocksFromIR_exists_of_all_blocks
+    {entries : List (Nat × Vir.Block)} {names : NameEnv} {f : Vir.Function}
+    (h : ∀ entry ∈ entries, entry.2.IsOk f) :
+    ∃ textBlocks, blocksFromIR names f entries = Except.ok textBlocks := by
+  induction entries with
+  | nil => exact ⟨[], rfl⟩
+  | cons entry rest ih =>
+      have hBlock : entry.2.IsOk f := h entry (by simp)
+      have hRest : ∀ restEntry ∈ rest, restEntry.2.IsOk f := by
+        intro restEntry hMem
+        exact h restEntry (by simp [hMem])
+      rcases block_fromIR_exists_of_isOk (names := names) (id := ⟨entry.1⟩) hBlock with
+        ⟨textBlock, hTextBlock⟩
+      rcases ih hRest with ⟨textRest, hTextRest⟩
+      refine ⟨textBlock :: textRest, ?_⟩
+      rw [blocksFromIR, hTextBlock, hTextRest]
+      rfl
+
+theorem some_mem_of_mem_indexedSomesFrom
+    {α : Type} {next : Nat} {items : List (Option α)} {entry : Nat × α}
+    (h : entry ∈ indexedSomesFrom next items) :
+    some entry.2 ∈ items := by
+  induction items generalizing next with
+  | nil => simp [indexedSomesFrom] at h
+  | cons item rest ih =>
+      cases item with
+      | none =>
+          simp [indexedSomesFrom] at h
+          have hRest : some entry.2 ∈ rest := ih h
+          simpa using hRest
+      | some value =>
+          simp [indexedSomesFrom] at h
+          cases h with
+          | inl hHead =>
+              subst hHead
+              simp
+          | inr hRest =>
+              have hRestMem : some entry.2 ∈ rest := ih hRest
+              simp [hRestMem]
+
+theorem some_mem_of_mem_indexedSomes
+    {α : Type} {items : Array (Option α)} {entry : Nat × α}
+    (h : entry ∈ indexedSomes items) :
+    some entry.2 ∈ items.toList :=
+  some_mem_of_mem_indexedSomesFrom h
+
+theorem indexed_blocks_ok_of_valid
+    {f : Vir.Function} {instrDomTree : InstrDomTree}
+    (hValid : f.IsOk instrDomTree) :
+    ∀ entry ∈ indexedSomes f.blocks, entry.2.IsOk f := by
+  intro entry hMem
+  unfold Vir.Function.IsOk at hValid
+  rcases hValid with ⟨_, _, _, _, _, _, _, hBlocks⟩
+  have hSomeList : some entry.2 ∈ f.blocks.toList :=
+    some_mem_of_mem_indexedSomes hMem
+  have hSome : some entry.2 ∈ f.blocks := Array.mem_toList_iff.mp hSomeList
+  exact hBlocks (some entry.2) hSome
+
+theorem function_fromIR_exists_of_indexed_blocks_ok
+    {f : Vir.Function}
+    (h : ∀ entry ∈ indexedSomes f.blocks, entry.2.IsOk f) :
+    ∃ text, TextIR.Function.fromIR f = Except.ok text := by
+  let names := Function.nameEnvFromIR f
+  let params := indexedFrom 0 f.paramTys |>.map fun entry =>
+    ({ name := names.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 } :
+      Param)
+  rcases blocksFromIR_exists_of_all_blocks (names := names) (f := f) h with
+    ⟨textBlocks, hBlocks⟩
+  let mkText : List Block → TextIR.Function := fun blocks => {
+    name := f.name
+    params := params
+    returnTy := f.returnTy
+    consts := []
+    blocks := blocks
+  }
+  let text := mkText textBlocks
+  refine ⟨text, ?_⟩
+  unfold TextIR.Function.fromIR
+  change (do
+    let blocks ← blocksFromIR names f (indexedSomes f.blocks)
+    pure (mkText blocks)) = Except.ok text
+  rw [hBlocks]
+  change Except.ok text = Except.ok text
+  rfl
+
+theorem function_fromIR_exists_of_valid
+    {f : Vir.Function} {instrDomTree : InstrDomTree}
+    (hValid : f.IsOk instrDomTree) :
+    ∃ text, TextIR.Function.fromIR f = Except.ok text :=
+  function_fromIR_exists_of_indexed_blocks_ok (indexed_blocks_ok_of_valid hValid)
+
 end RoundTrip
 end TextIR
 end Vir
