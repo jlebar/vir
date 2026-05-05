@@ -1,6 +1,29 @@
 # vir
 
-`vir` is a small Lean proof of concept for verified, LLVM-shaped IR design.
+------
+
+*Human-written summary*
+
+`vir` (verified IR) is a proof-of-concept of a formally-verified compiler.  The
+IR similar to LLVM IR, with the pie-in-the-sky idea that maybe we could
+eventually have a bidirectional translation LLVM IR <-> vir.
+
+The motivation is, maybe you trust a vibe-coded compiler if it comes with a
+proof of correctness.  And moreover, maybe we can even let the AI make bespoke
+modifications to a program's IR if it can provide a proof of equivalence along
+with the modifications.
+
+A production-level formally-verified compiler has previously been infeasible
+because writing proofs for everything is super annoying.  But maybe it's
+feasible today (or soon) thanks to our superhuman coding assistants.  That's
+the hypothesis, anyway.
+
+This project is currently extremely incomplete and almost completely
+vibe-coded. I don't know Lean. Please don't judge me.
+
+Everything below is written by AI.  Good luck.
+
+-------
 
 The current milestone is a validation-focused IR skeleton:
 
