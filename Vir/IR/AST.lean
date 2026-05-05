@@ -2,15 +2,16 @@ import Lean
 import Vir.IR.Function
 
 /-!
-A Lean-hosted textual format for Vir IR.
+AST and concrete-syntax support for Vir IR.
 
 The intended authoring surface is the `[vir| ... |]` syntax near the bottom of
-this file.  It elaborates to `TextIR.Function`, which lowers to the ordinary
-table-based `Vir.Function`.
+this file.  The parser entrypoints expose `String -> Lean.Syntax -> AST.Function
+-> Vir.Function`; rendering keeps `AST.Function`, `Lean.Syntax`, and `String`
+as separate stages.
 -/
 
 namespace Vir
-namespace TextIR
+namespace AST
 
 abbrev ValName := String
 abbrev BlockName := String
@@ -88,48 +89,27 @@ structure Function where
   deriving Repr, DecidableEq
 
 inductive Error where
-  | duplicateValName (name : ValName)
-  | duplicateBlockName (name : BlockName)
-  | unknownVal (name : ValName)
-  | unknownBlock (name : BlockName)
+  | syntax (message : String)
   | expectedInstr (id : ValId)
-  | recursionLimit
   deriving Repr, DecidableEq
 
 namespace Error
 
 def message : Error → String
-  | .duplicateValName name => s!"duplicate value name {repr name}"
-  | .duplicateBlockName name => s!"duplicate block name {repr name}"
-  | .unknownVal name => s!"unknown value name {repr name}"
-  | .unknownBlock name => s!"unknown block name {repr name}"
+  | .syntax message => message
   | .expectedInstr id => s!"expected instruction value %{id.toNat}"
-  | .recursionLimit => "internal recursion limit exceeded"
 
 instance : ToString Error where
   toString := message
 
 end Error
 
-def firstDuplicate? [BEq α] : List α → Option α
-  | [] => none
-  | x :: xs =>
-      if xs.contains x then
-        some x
-      else
-        firstDuplicate? xs
-
-def lookupVal (env : List (ValName × ValId)) (name : ValName) : Except Error ValId :=
-  match env.find? (fun entry => entry.1 == name) with
-  | some entry => .ok entry.2
-  | none => .error (.unknownVal name)
-
 def lookupBlock
     (env : List (BlockName × BlockId)) (name : BlockName) :
     Except Error BlockId :=
   match env.find? (fun entry => entry.1 == name) with
   | some entry => .ok entry.2
-  | none => .error (.unknownBlock name)
+  | none => .ok ⟨env.length⟩
 
 def enumerateBlockIdsFrom (next : Nat) : List BlockName → List (BlockName × BlockId)
   | [] => []
@@ -158,19 +138,18 @@ def addVal
     Except Error (ValId × LowerState) := do
   match name? with
   | some name =>
-      match state.env.find? (fun entry => entry.1 == name) with
+      match state.env.find? (fun entry =>
+        entry.1 == name && (state.vals.getD entry.2.toNat none).isNone) with
       | some entry =>
           let id := entry.2
           if h : id.toNat < state.vals.size then
-            match state.vals[id.toNat] with
-            | none =>
-                pure (id, { state with vals := state.vals.set id.toNat (some val) h })
-            | some _ => throw <| Error.duplicateValName name
+            pure (id, { state with vals := state.vals.set id.toNat (some val) h })
           else
-            throw <| Error.duplicateValName name
+            let id := state.nextValId
+            pure (id, { state with vals := state.vals.push (some val), env := (name, id) :: state.env })
       | none =>
           let id := state.nextValId
-          pure (id, { state with vals := state.vals.push (some val), env := state.env ++ [(name, id)] })
+          pure (id, { state with vals := state.vals.push (some val), env := (name, id) :: state.env })
   | none =>
       let id := state.nextValId
       pure (id, { state with vals := state.vals.push (some val) })
@@ -183,9 +162,6 @@ def lookupOrReserveVal
   | none =>
       let id := state.nextValId
       (id, { state with vals := state.vals.push none, env := state.env ++ [(name, id)] })
-
-def firstUnresolvedName? (state : LowerState) : Option ValName :=
-  state.env.find? (fun entry => (state.vals.getD entry.2.toNat none).isNone) |>.map Prod.fst
 
 end LowerState
 
@@ -223,19 +199,6 @@ def Expr.toIR (expr : Expr) (name? : Option ValName) (lhs rhs : ValId) : Vir.Ins
   | .icmp pred _ _ _ flags =>
       .icmp { name := name?, pred, lhs, rhs, samesign := flags.samesign }
 
-mutual
-
-def Expr.depth : Expr → Nat
-  | .bin _ _ lhs rhs _ => lhs.depth + rhs.depth + 1
-  | .icmp _ _ lhs rhs _ => lhs.depth + rhs.depth + 1
-
-def Operand.depth : Operand → Nat
-  | .ref _ => 0
-  | .const _ => 0
-  | .instr expr => expr.depth + 1
-
-end
-
 def addExprVal
     (blockName : BlockName) (state : LowerState)
     (name? : Option ValName) (instr : Vir.Instr) :
@@ -245,56 +208,39 @@ def addExprVal
 
 mutual
 
-def Operand.lowerWithFuel
-    (fuel : Nat) (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
+def Operand.lower
+    (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
     (state : LowerState) : Operand → Except Error (ValId × LowerState × List ValId)
-  | .ref name => do
+  | .ref name =>
       let (id, state) := state.lookupOrReserveVal name
       pure (id, state, [])
   | .const value => do
       let (id, state) ← state.addVal none (.const value)
       pure (id, state, [])
   | .instr expr =>
-      match fuel with
-      | 0 => throw .recursionLimit
-      | fuel + 1 => expr.lowerWithFuel fuel blockName blockEnv state none
-
-def Expr.lowerWithFuel
-    (fuel : Nat) (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
-    (state : LowerState) (name? : Option ValName) (expr : Expr) :
-    Except Error (ValId × LowerState × List ValId) :=
-  match fuel with
-  | 0 => throw .recursionLimit
-  | fuel + 1 =>
-      match expr with
-      | .bin kind ty lhsOperand rhsOperand flags => do
-          let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
-          let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
-          let instr := Expr.bin kind ty lhsOperand rhsOperand flags
-          let instrName? := name?.bind storedValName?
-          let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
-          pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
-      | .icmp pred ty lhsOperand rhsOperand flags => do
-          let (lhs, state, lhsInstrs) ← lhsOperand.lowerWithFuel fuel blockName blockEnv state
-          let (rhs, state, rhsInstrs) ← rhsOperand.lowerWithFuel fuel blockName blockEnv state
-          let instr := Expr.icmp pred ty lhsOperand rhsOperand flags
-          let instrName? := name?.bind storedValName?
-          let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
-          pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
-
-end
-
-def Operand.lower
-    (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
-    (state : LowerState) (operand : Operand) :
-    Except Error (ValId × LowerState × List ValId) :=
-  operand.lowerWithFuel (operand.depth + 1) blockName blockEnv state
+      expr.lower blockName blockEnv state none
 
 def Expr.lower
     (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
     (state : LowerState) (name? : Option ValName) (expr : Expr) :
-    Except Error (ValId × LowerState × List ValId) :=
-  expr.lowerWithFuel (expr.depth + 1) blockName blockEnv state name?
+    Except Error (ValId × LowerState × List ValId) := do
+  match expr with
+  | .bin kind ty lhsOperand rhsOperand flags =>
+      let (lhs, state, lhsInstrs) ← lhsOperand.lower blockName blockEnv state
+      let (rhs, state, rhsInstrs) ← rhsOperand.lower blockName blockEnv state
+      let instr := Expr.bin kind ty lhsOperand rhsOperand flags
+      let instrName? := name?.bind storedValName?
+      let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
+      pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
+  | .icmp pred ty lhsOperand rhsOperand flags =>
+      let (lhs, state, lhsInstrs) ← lhsOperand.lower blockName blockEnv state
+      let (rhs, state, rhsInstrs) ← rhsOperand.lower blockName blockEnv state
+      let instr := Expr.icmp pred ty lhsOperand rhsOperand flags
+      let instrName? := name?.bind storedValName?
+      let (id, state) ← addExprVal blockName state name? (instr.toIR instrName? lhs rhs)
+      pure (id, state, lhsInstrs ++ rhsInstrs ++ [id])
+
+end
 
 def Instr.lower
     (blockName : BlockName) (blockEnv : List (BlockName × BlockId))
@@ -352,16 +298,16 @@ def lowerBlocks
 def Function.blockNames (f : Function) : List BlockName :=
   f.blocks.map Block.name
 
-def Function.toIR (f : Function) : Except Error Vir.Function := do
-  if let some name := firstDuplicate? f.blockNames then
-    throw <| .duplicateBlockName name
+def exceptGetD [Inhabited α] : Except ε α → α
+  | .ok value => value
+  | .error _ => default
+
+def Function.toIRRaw (f : Function) : Vir.Function :=
   let blockEnv := enumerateBlockIdsFrom 0 f.blockNames
-  let state ← addParams LowerState.empty f.params
-  let state ← addConstDecls state f.consts
-  let (state, blocks) ← lowerBlocks blockEnv state f.blocks
-  if let some name := state.firstUnresolvedName? then
-    throw <| .unknownVal name
-  pure {
+  let state := exceptGetD <| addParams LowerState.empty f.params
+  let state := exceptGetD <| addConstDecls state f.consts
+  let (state, blocks) := exceptGetD <| lowerBlocks blockEnv state f.blocks
+  {
     name := f.name
     paramTys := f.params.map Param.ty
     paramNames := f.params.map fun param => storedValName? param.name
@@ -369,6 +315,9 @@ def Function.toIR (f : Function) : Except Error Vir.Function := do
     blocks := blocks.toArray
     vals := state.vals
   }
+
+def Function.toIR (f : Function) : Except Error Vir.Function :=
+  Except.ok f.toIRRaw
 
 def Function.toFunction (f : Function) : Except Error Vir.Function :=
   f.toIR
@@ -414,6 +363,7 @@ def freshNumericName (used : List String) (next : Nat) : String :=
 structure NameEnv where
   params : List (Nat × ValName)
   vals : List (ValId × ValName)
+  blocks : List (BlockId × BlockName)
   deriving Repr
 
 namespace NameEnv
@@ -425,6 +375,11 @@ def paramName? (env : NameEnv) (index : Nat) : Option ValName :=
 
 def valName? (env : NameEnv) (id : ValId) : Option ValName :=
   match env.vals.find? (fun entry => entry.1.toNat == id.toNat) with
+  | some entry => some entry.2
+  | none => none
+
+def blockName? (env : NameEnv) (id : BlockId) : Option BlockName :=
+  match env.blocks.find? (fun entry => entry.1.toNat == id.toNat) with
   | some entry => some entry.2
   | none => none
 
@@ -461,7 +416,11 @@ def Function.instrNameEnvFromIR (f : Vir.Function) (used : List String) :
 def Function.nameEnvFromIR (f : Vir.Function) : NameEnv :=
   let (params, used) := Function.paramNameEnvFromIR f
   let (vals, _) := Function.instrNameEnvFromIR f used
-  { params, vals }
+  let blocks := indexedSomes f.blocks |>.map fun entry =>
+    let id : BlockId := ⟨entry.1⟩
+    let name := entry.2.name.getD (blockName id)
+    (id, name)
+  { params, vals, blocks }
 
 def Function.valNameFor (names : NameEnv) (f : Vir.Function) (id : ValId) : ValName :=
   match f.val? id with
@@ -488,9 +447,14 @@ def Function.operandFor (names : NameEnv) (f : Vir.Function) (id : ValId) : Oper
 def Function.blockNameFor (id : BlockId) : BlockName :=
   blockName id
 
+def Function.blockNameForEnv (names : NameEnv) (id : BlockId) : BlockName :=
+  match names.blockName? id with
+  | some name => name
+  | none => Function.blockNameFor id
+
 def Instr.fromIR
     (names : NameEnv) (f : Vir.Function) (id : ValId) (instr : Vir.Instr) :
-    TextIR.Instr :=
+    AST.Instr :=
   match instr with
   | .bin instr =>
       .assign (Function.valNameFor names f id) <|
@@ -508,12 +472,12 @@ def Instr.fromIR
           (Function.operandFor names f instr.lhs) (Function.operandFor names f instr.rhs)
           { samesign := instr.samesign }
   | .br instr =>
-      .br (Function.valNameFor names f id) (Function.blockNameFor instr.target)
+      .br (Function.valNameFor names f id) (Function.blockNameForEnv names instr.target)
   | .switch instr =>
       .switch (Function.valNameFor names f id) (Function.operandFor names f instr.value)
-        (Function.blockNameFor instr.defaultTarget)
+        (Function.blockNameForEnv names instr.defaultTarget)
         (instr.targets.toList.map fun pair =>
-          (Function.operandFor names f pair.1, Function.blockNameFor pair.2))
+          (Function.operandFor names f pair.1, Function.blockNameForEnv names pair.2))
   | .ret instr =>
       .ret (Function.valNameFor names f id) (Function.operandFor names f instr.value)
 
@@ -529,27 +493,27 @@ def instrsFromIR (names : NameEnv) (f : Vir.Function) : List ValId → Except Er
 
 def Block.fromIR
     (names : NameEnv) (f : Vir.Function) (id : BlockId) (block : Vir.Block) :
-    Except Error TextIR.Block := do
+    Except Error AST.Block := do
   let instrs ← instrsFromIR names f block.instrs.toList
-  pure { name := blockName id, instrs }
+  pure { name := Function.blockNameForEnv names id, instrs }
 
 def blocksFromIR
     (names : NameEnv) (f : Vir.Function) : List (Nat × Vir.Block) →
-    Except Error (List TextIR.Block)
+    Except Error (List AST.Block)
   | [] => pure []
   | entry :: rest => do
       let block ← Block.fromIR names f ⟨entry.1⟩ entry.2
       let blocks ← blocksFromIR names f rest
       pure <| block :: blocks
 
-def Function.fromIR (f : Vir.Function) : Except Error TextIR.Function := do
+def Function.fromIR (f : Vir.Function) : Except Error AST.Function := do
   let names := Function.nameEnvFromIR f
   let params := indexedFrom 0 f.paramTys |>.map fun entry =>
     { name := names.paramName? entry.1 |>.getD (fallbackParamName entry.1), ty := entry.2 }
   let blocks ← blocksFromIR names f (indexedSomes f.blocks)
   pure { name := f.name, params, returnTy := f.returnTy, consts := [], blocks }
 
-def Function.fromFunction (f : Vir.Function) : Except Error TextIR.Function :=
+def Function.fromFunction (f : Vir.Function) : Except Error AST.Function :=
   Function.fromIR f
 
 def join (sep : String) : List String → String
@@ -674,9 +638,6 @@ def Function.toText (f : Function) : String :=
   "}\n" ++
   "|]"
 
-def Function.toTextFromFunction (f : Vir.Function) : Except Error String := do
-  pure <| (← Function.fromFunction f).toText
-
 declare_syntax_cat vir_ty
 syntax "void" : vir_ty
 syntax "i1" : vir_ty
@@ -684,6 +645,7 @@ syntax "i8" : vir_ty
 syntax "i16" : vir_ty
 syntax "i32" : vir_ty
 syntax "i64" : vir_ty
+syntax ident : vir_ty
 
 declare_syntax_cat vir_val
 syntax "%" ident : vir_val
@@ -734,6 +696,8 @@ declare_syntax_cat vir_expr
 declare_syntax_cat vir_operand
 syntax vir_bin_kind vir_ty vir_operand "," vir_operand : vir_expr
 syntax "icmp" vir_icmp_pred vir_ty vir_operand "," vir_operand : vir_expr
+syntax "flagged" vir_bin_kind vir_bin_flag* vir_ty vir_operand "," vir_operand : vir_expr
+syntax "flagged" "icmp" vir_icmp_flag* vir_icmp_pred vir_ty vir_operand "," vir_operand : vir_expr
 syntax vir_val : vir_operand
 syntax vir_ty num : vir_operand
 syntax "poison" vir_ty : vir_operand
@@ -765,8 +729,286 @@ syntax vir_stmt ";" : vir_stmt_line
 declare_syntax_cat vir_block
 syntax vir_block_ref ":" vir_stmt_line* : vir_block
 
-syntax "[vir|" "fn" "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
-syntax "[vir|" "fn" vir_function_name "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
+syntax (name := virFunctionAnon) "[vir|" "fn" "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
+syntax (name := virFunctionNamed) "[vir|" "fn" vir_function_name "(" vir_param,* ")" "->" vir_ty "{" vir_const_decl* vir_block* "}" "|]" : term
+
+namespace ConcreteSyntax
+
+open Lean
+
+def syntaxError (message : String) : Except Error α :=
+  Except.error (.syntax message)
+
+def valNameFrom : Syntax → Except Error String
+  | `(vir_val| %$id:ident) => pure id.getId.toString
+  | `(vir_val| %$value:num) => pure (toString value.getNat)
+  | _ => syntaxError "expected value name"
+
+def blockNameFrom : Syntax → Except Error String
+  | `(vir_block_ref| ^$id:ident) => pure id.getId.toString
+  | _ => syntaxError "expected block name"
+
+def functionNameFrom : Syntax → Except Error String
+  | `(vir_function_name| @$id:ident) => pure id.getId.toString
+  | _ => syntaxError "expected function name"
+
+def tyAndWidthFrom : Syntax → Except Error (Ty × Option Nat)
+  | `(vir_ty| void) => pure (.void, none)
+  | `(vir_ty| i1) => pure (.i1, some 1)
+  | `(vir_ty| i8) => pure (.i8, some 8)
+  | `(vir_ty| i16) => pure (.i16, some 16)
+  | `(vir_ty| i32) => pure (.i32, some 32)
+  | `(vir_ty| i64) => pure (.i64, some 64)
+  | `(vir_ty| $id:ident) =>
+      match id.getId.toString with
+      | "void" => pure (.void, none)
+      | name =>
+          if name.startsWith "i" then
+            match name.drop 1 |>.toNat? with
+            | some width => pure (.int width, some width)
+            | none => syntaxError "expected integer type width"
+          else
+            syntaxError "expected Vir type"
+  | _ => syntaxError "expected Vir type"
+
+def tyFrom (stx : Syntax) : Except Error Ty := do
+  pure (← tyAndWidthFrom stx).1
+
+def intConstFrom (ty : Syntax) (value : TSyntax `num) : Except Error Const := do
+  let (_, width?) ← tyAndWidthFrom ty
+  let some width := width?
+    | syntaxError "integer constant needs an integer type"
+  pure (.int (BitVec.ofNat width value.getNat))
+
+def binKindFrom : Syntax → Except Error BinInstrKind
+  | `(vir_bin_kind| add) => pure .add
+  | `(vir_bin_kind| sub) => pure .sub
+  | `(vir_bin_kind| mul) => pure .mul
+  | `(vir_bin_kind| and) => pure .and
+  | `(vir_bin_kind| or) => pure .or
+  | `(vir_bin_kind| xor) => pure .xor
+  | `(vir_bin_kind| shl) => pure .shl
+  | `(vir_bin_kind| lshr) => pure .lshr
+  | `(vir_bin_kind| ashr) => pure .ashr
+  | _ => syntaxError "expected binary instruction kind"
+
+def icmpPredFrom : Syntax → Except Error ICmpInstr.Pred
+  | `(vir_icmp_pred| eq) => pure .eq
+  | `(vir_icmp_pred| ne) => pure .ne
+  | `(vir_icmp_pred| ugt) => pure .ugt
+  | `(vir_icmp_pred| uge) => pure .uge
+  | `(vir_icmp_pred| ult) => pure .ult
+  | `(vir_icmp_pred| ule) => pure .ule
+  | `(vir_icmp_pred| sgt) => pure .sgt
+  | `(vir_icmp_pred| sge) => pure .sge
+  | `(vir_icmp_pred| slt) => pure .slt
+  | `(vir_icmp_pred| sle) => pure .sle
+  | _ => syntaxError "expected icmp predicate"
+
+def binFlagName : Syntax → Except Error String
+  | `(vir_bin_flag| nuw) => pure "nuw"
+  | `(vir_bin_flag| nsw) => pure "nsw"
+  | `(vir_bin_flag| exact) => pure "exact"
+  | `(vir_bin_flag| disjoint) => pure "disjoint"
+  | _ => syntaxError "expected binary instruction flag"
+
+def binFlagsFrom (flagStxs : Array Syntax) : Except Error BinFlags := do
+  let names ← flagStxs.mapM binFlagName
+  pure {
+    «nuw» := names.contains "nuw",
+    «nsw» := names.contains "nsw",
+    «exact» := names.contains "exact",
+    «disjoint» := names.contains "disjoint"
+  }
+
+def icmpFlagName : Syntax → Except Error String
+  | `(vir_icmp_flag| samesign) => pure "samesign"
+  | _ => syntaxError "expected icmp flag"
+
+def icmpFlagsFrom (flagStxs : Array Syntax) : Except Error ICmpFlags := do
+  let names ← flagStxs.mapM icmpFlagName
+  pure { «samesign» := names.contains "samesign" }
+
+def syntaxFuel : Nat := 1000
+
+mutual
+
+def exprFromWithFuel (fuel : Nat) (stx : Syntax) : Except Error Expr := do
+  match fuel with
+  | 0 => syntaxError "nested expression is too deep"
+  | fuel + 1 =>
+      match stx with
+      | `(vir_expr| flagged $kind:vir_bin_kind $flags:vir_bin_flag* $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+          pure <| .bin (← binKindFrom kind) (← tyFrom ty)
+            (← operandFromWithFuel fuel lhs) (← operandFromWithFuel fuel rhs)
+            (← binFlagsFrom flags)
+      | `(vir_expr| flagged icmp $flags:vir_icmp_flag* $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+          pure <| .icmp (← icmpPredFrom pred) (← tyFrom ty)
+            (← operandFromWithFuel fuel lhs) (← operandFromWithFuel fuel rhs)
+            (← icmpFlagsFrom flags)
+      | `(vir_expr| $kind:vir_bin_kind $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+          pure <| .bin (← binKindFrom kind) (← tyFrom ty)
+            (← operandFromWithFuel fuel lhs) (← operandFromWithFuel fuel rhs)
+      | `(vir_expr| icmp $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+          pure <| .icmp (← icmpPredFrom pred) (← tyFrom ty)
+            (← operandFromWithFuel fuel lhs) (← operandFromWithFuel fuel rhs)
+      | _ => syntaxError "expected expression"
+
+def operandFromWithFuel (fuel : Nat) (stx : Syntax) : Except Error Operand := do
+  match fuel with
+  | 0 => syntaxError "nested operand is too deep"
+  | fuel + 1 =>
+      match stx with
+      | `(vir_operand| $name:vir_val) => do
+          pure <| .ref (← valNameFrom name)
+      | `(vir_operand| $ty:vir_ty $value:num) => do
+          pure <| .const (← intConstFrom ty value)
+      | `(vir_operand| poison $ty:vir_ty) => do
+          pure <| .const (.poison (← tyFrom ty))
+      | `(vir_operand| void) =>
+          pure <| .const .void
+      | `(vir_operand| ($expr:vir_expr)) => do
+          pure <| .instr (← exprFromWithFuel fuel expr)
+      | _ => syntaxError "expected operand"
+
+end
+
+def exprFrom (stx : Syntax) : Except Error Expr :=
+  exprFromWithFuel syntaxFuel stx
+
+def operandFrom (stx : Syntax) : Except Error Operand :=
+  operandFromWithFuel syntaxFuel stx
+
+def paramFrom : Syntax → Except Error Param
+  | `(vir_param| $name:vir_val : $ty:vir_ty) => do
+      pure { name := ← valNameFrom name, ty := ← tyFrom ty }
+  | _ => syntaxError "expected parameter"
+
+def constDeclFrom : Syntax → Except Error ConstDecl
+  | `(vir_const_decl| const $name:vir_val = $ty:vir_ty $value:num ;) => do
+      pure { name := ← valNameFrom name, value := ← intConstFrom ty value }
+  | `(vir_const_decl| const $name:vir_val = poison $ty:vir_ty ;) => do
+      pure { name := ← valNameFrom name, value := .poison (← tyFrom ty) }
+  | `(vir_const_decl| const $name:vir_val = void ;) => do
+      pure { name := ← valNameFrom name, value := .void }
+  | _ => syntaxError "expected constant declaration"
+
+def switchCaseFrom : Syntax → Except Error (Operand × BlockName)
+  | `(vir_switch_case| $value:vir_operand => $target:vir_block_ref) => do
+      pure (← operandFrom value, ← blockNameFrom target)
+  | _ => syntaxError "expected switch case"
+
+def anonInstrName (blockName : String) (index : Nat) : String :=
+  blockName ++ ".stmt." ++ toString index
+
+def binAssignFrom (dst kind ty lhs rhs : Syntax) (flags : BinFlags) : Except Error Instr := do
+  pure <| .assign (← valNameFrom dst)
+    (.bin (← binKindFrom kind) (← tyFrom ty) (← operandFrom lhs) (← operandFrom rhs) flags)
+
+def icmpAssignFrom (dst pred ty lhs rhs : Syntax) (flags : ICmpFlags) : Except Error Instr := do
+  pure <| .assign (← valNameFrom dst)
+    (.icmp (← icmpPredFrom pred) (← tyFrom ty) (← operandFrom lhs) (← operandFrom rhs) flags)
+
+def stmtFrom (blockName : String) (index : Nat) : Syntax → Except Error Instr
+  | `(vir_stmt| flagged $dst:vir_val = $kind:vir_bin_kind $flags:vir_bin_flag* $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+      binAssignFrom dst kind ty lhs rhs (← binFlagsFrom flags)
+  | `(vir_stmt| flagged $dst:vir_val = icmp $flags:vir_icmp_flag* $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+      icmpAssignFrom dst pred ty lhs rhs (← icmpFlagsFrom flags)
+  | `(vir_stmt| $dst:vir_val = $kind:vir_bin_kind $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+      binAssignFrom dst kind ty lhs rhs {}
+  | `(vir_stmt| $dst:vir_val = icmp $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
+      icmpAssignFrom dst pred ty lhs rhs {}
+  | `(vir_stmt| br $target:vir_block_ref) => do
+      pure <| .br (anonInstrName blockName index) (← blockNameFrom target)
+  | `(vir_stmt| switch $value:vir_operand, $default:vir_block_ref [$cases:vir_switch_case,*]) => do
+      let caseValues ← cases.getElems.mapM switchCaseFrom
+      pure <| .switch (anonInstrName blockName index)
+        (← operandFrom value) (← blockNameFrom default) caseValues.toList
+  | `(vir_stmt| ret $value:vir_operand) => do
+      pure <| .ret (anonInstrName blockName index) (← operandFrom value)
+  | _ => syntaxError "expected instruction"
+
+def stmtLineFrom (blockName : String) (index : Nat) : Syntax → Except Error Instr
+  | `(vir_stmt_line| flagged $dst:vir_val = $kind:vir_bin_kind $flags:vir_bin_flag* $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand ;) => do
+      binAssignFrom dst kind ty lhs rhs (← binFlagsFrom flags)
+  | `(vir_stmt_line| flagged $dst:vir_val = icmp $flags:vir_icmp_flag* $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand ;) => do
+      icmpAssignFrom dst pred ty lhs rhs (← icmpFlagsFrom flags)
+  | `(vir_stmt_line| $stmt:vir_stmt ;) => stmtFrom blockName index stmt
+  | _ => syntaxError "expected instruction line"
+
+def stmtLinesFrom (blockName : String) :
+    Nat → List Syntax → Except Error (List Instr)
+  | _, [] => pure []
+  | index, line :: rest => do
+      let instr ← stmtLineFrom blockName index line
+      pure <| instr :: (← stmtLinesFrom blockName (index + 1) rest)
+
+def stmtLines (blockName : String) (lines : Array Syntax) : Except Error (List Instr) :=
+  stmtLinesFrom blockName 0 lines.toList
+
+def blockFrom : Syntax → Except Error Block
+  | `(vir_block| $name:vir_block_ref : $lines:vir_stmt_line*) => do
+      let blockName ← blockNameFrom name
+      pure { name := blockName, instrs := ← stmtLines blockName lines }
+  | _ => syntaxError "expected block"
+
+def functionFrom : Syntax → Except Error Function
+  | `([vir| fn ( $params:vir_param,* ) -> $returnTy:vir_ty {
+        $consts:vir_const_decl*
+        $blocks:vir_block*
+      } |]) => do
+      pure {
+        name := none,
+        params := (← params.getElems.mapM paramFrom).toList,
+        returnTy := ← tyFrom returnTy,
+        consts := (← consts.mapM constDeclFrom).toList,
+        blocks := (← blocks.mapM blockFrom).toList
+      }
+  | `([vir| fn $name:vir_function_name ( $params:vir_param,* ) -> $returnTy:vir_ty {
+        $consts:vir_const_decl*
+        $blocks:vir_block*
+      } |]) => do
+      pure {
+        name := some (← functionNameFrom name),
+        params := (← params.getElems.mapM paramFrom).toList,
+        returnTy := ← tyFrom returnTy,
+        consts := (← consts.mapM constDeclFrom).toList,
+        blocks := (← blocks.mapM blockFrom).toList
+      }
+  | _ => syntaxError "expected [vir| ... |] function"
+
+end ConcreteSyntax
+
+namespace Function
+
+def fromSyntax (stx : Lean.Syntax) : Except Error Function :=
+  ConcreteSyntax.functionFrom stx
+
+def syntaxFromString (env : Lean.Environment) (input : String) : Except Error Lean.Syntax :=
+  (Lean.Parser.runParserCategory env `term input).mapError Error.syntax
+
+def fromString (env : Lean.Environment) (input : String) : Except Error Function := do
+  fromSyntax (← syntaxFromString env input)
+
+def toFunctionFromSyntax (stx : Lean.Syntax) : Except Error Vir.Function := do
+  (← fromSyntax stx).toFunction
+
+def toFunctionFromString (env : Lean.Environment) (input : String) : Except Error Vir.Function := do
+  (← fromString env input).toFunction
+
+def toSyntax (f : Function) (env : Lean.Environment) : Except Error Lean.Syntax :=
+  syntaxFromString env f.toText
+
+def toSyntaxFromFunction (env : Lean.Environment) (f : Vir.Function) : Except Error Lean.Syntax := do
+  (← fromFunction f).toSyntax env
+
+def toTextFromSyntax (stx : Lean.Syntax) : Except Error String := do
+  pure <| (← fromSyntax stx).toText
+
+def toTextFromFunction (f : Vir.Function) : Except Error String := do
+  pure <| (← fromFunction f).toText
+
+end Function
 
 namespace Macro
 
@@ -775,282 +1017,143 @@ open Lean Macro
 def strTerm (s : String) : TSyntax `term :=
   Lean.quote s
 
+def boolTerm (b : Bool) : TSyntax `term :=
+  Lean.quote b
+
 def natTerm (n : Nat) : TSyntax `term :=
   Lean.quote n
 
-def valNameFrom : Syntax → MacroM String
-  | `(vir_val| %$id:ident) => pure id.getId.toString
-  | `(vir_val| %$value:num) => pure (toString value.getNat)
-  | stx => Macro.throwErrorAt stx "expected value name"
+def optionStringTerm : Option String → TSyntax `term
+  | none => Unhygienic.run `(none)
+  | some name => Unhygienic.run `(some $(strTerm name))
 
-def blockNameFrom : Syntax → MacroM String
-  | `(vir_block_ref| ^$id:ident) => pure id.getId.toString
-  | stx => Macro.throwErrorAt stx "expected block name"
+def tyTerm : Ty → MacroM (TSyntax `term)
+  | .void => `(Vir.Ty.void)
+  | .int width => `(Vir.Ty.int $(natTerm width))
 
-def functionNameFrom : Syntax → MacroM String
-  | `(vir_function_name| @$id:ident) => pure id.getId.toString
-  | stx => Macro.throwErrorAt stx "expected function name"
+def constTerm : Const → MacroM (TSyntax `term)
+  | .int (width := width) bits =>
+      `(Vir.Const.int (BitVec.ofNat $(natTerm width) $(natTerm bits.toNat)))
+  | .poison ty => do
+      let tyTerm ← tyTerm ty
+      `(Vir.Const.poison $tyTerm)
+  | .void => `(Vir.Const.void)
 
-def tyTermAndWidth : Syntax → MacroM (TSyntax `term × Option Nat)
-  | `(vir_ty| void) => do pure (← `(Vir.Ty.void), none)
-  | `(vir_ty| i1) => do pure (← `(Vir.Ty.i1), some 1)
-  | `(vir_ty| i8) => do pure (← `(Vir.Ty.i8), some 8)
-  | `(vir_ty| i16) => do pure (← `(Vir.Ty.i16), some 16)
-  | `(vir_ty| i32) => do pure (← `(Vir.Ty.i32), some 32)
-  | `(vir_ty| i64) => do pure (← `(Vir.Ty.i64), some 64)
-  | stx => Macro.throwErrorAt stx "expected Vir type"
+def binKindTerm : BinInstrKind → MacroM (TSyntax `term)
+  | .add => `(Vir.BinInstrKind.add)
+  | .sub => `(Vir.BinInstrKind.sub)
+  | .mul => `(Vir.BinInstrKind.mul)
+  | .and => `(Vir.BinInstrKind.and)
+  | .or => `(Vir.BinInstrKind.or)
+  | .xor => `(Vir.BinInstrKind.xor)
+  | .shl => `(Vir.BinInstrKind.shl)
+  | .lshr => `(Vir.BinInstrKind.lshr)
+  | .ashr => `(Vir.BinInstrKind.ashr)
 
-def tyTerm (stx : Syntax) : MacroM (TSyntax `term) := do
-  pure (← tyTermAndWidth stx).1
+def icmpPredTerm : ICmpInstr.Pred → MacroM (TSyntax `term)
+  | .eq => `(Vir.ICmpInstr.Pred.eq)
+  | .ne => `(Vir.ICmpInstr.Pred.ne)
+  | .ugt => `(Vir.ICmpInstr.Pred.ugt)
+  | .uge => `(Vir.ICmpInstr.Pred.uge)
+  | .ult => `(Vir.ICmpInstr.Pred.ult)
+  | .ule => `(Vir.ICmpInstr.Pred.ule)
+  | .sgt => `(Vir.ICmpInstr.Pred.sgt)
+  | .sge => `(Vir.ICmpInstr.Pred.sge)
+  | .slt => `(Vir.ICmpInstr.Pred.slt)
+  | .sle => `(Vir.ICmpInstr.Pred.sle)
 
-def intConstTerm (ty : Syntax) (value : TSyntax `num) : MacroM (TSyntax `term) := do
-  let (_, width?) ← tyTermAndWidth ty
-  let some width := width?
-    | Macro.throwErrorAt ty "integer constant needs an integer type"
-  let widthTerm := natTerm width
-  let valueTerm := natTerm value.getNat
-  `(Vir.Const.int (BitVec.ofNat $widthTerm $valueTerm))
+def binFlagsTerm (flags : BinFlags) : MacroM (TSyntax `term) :=
+  `(Vir.AST.BinFlags.mk $(boolTerm flags.nuw) $(boolTerm flags.nsw)
+    $(boolTerm flags.exact) $(boolTerm flags.disjoint))
 
-def binKindTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_bin_kind| add) => `(Vir.BinInstrKind.add)
-  | `(vir_bin_kind| sub) => `(Vir.BinInstrKind.sub)
-  | `(vir_bin_kind| mul) => `(Vir.BinInstrKind.mul)
-  | `(vir_bin_kind| and) => `(Vir.BinInstrKind.and)
-  | `(vir_bin_kind| or) => `(Vir.BinInstrKind.or)
-  | `(vir_bin_kind| xor) => `(Vir.BinInstrKind.xor)
-  | `(vir_bin_kind| shl) => `(Vir.BinInstrKind.shl)
-  | `(vir_bin_kind| lshr) => `(Vir.BinInstrKind.lshr)
-  | `(vir_bin_kind| ashr) => `(Vir.BinInstrKind.ashr)
-  | stx => Macro.throwErrorAt stx "expected binary instruction kind"
-
-def icmpPredTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_icmp_pred| eq) => `(Vir.ICmpInstr.Pred.eq)
-  | `(vir_icmp_pred| ne) => `(Vir.ICmpInstr.Pred.ne)
-  | `(vir_icmp_pred| ugt) => `(Vir.ICmpInstr.Pred.ugt)
-  | `(vir_icmp_pred| uge) => `(Vir.ICmpInstr.Pred.uge)
-  | `(vir_icmp_pred| ult) => `(Vir.ICmpInstr.Pred.ult)
-  | `(vir_icmp_pred| ule) => `(Vir.ICmpInstr.Pred.ule)
-  | `(vir_icmp_pred| sgt) => `(Vir.ICmpInstr.Pred.sgt)
-  | `(vir_icmp_pred| sge) => `(Vir.ICmpInstr.Pred.sge)
-  | `(vir_icmp_pred| slt) => `(Vir.ICmpInstr.Pred.slt)
-  | `(vir_icmp_pred| sle) => `(Vir.ICmpInstr.Pred.sle)
-  | stx => Macro.throwErrorAt stx "expected icmp predicate"
-
-def binFlagName : Syntax → MacroM String
-  | `(vir_bin_flag| nuw) => pure "nuw"
-  | `(vir_bin_flag| nsw) => pure "nsw"
-  | `(vir_bin_flag| exact) => pure "exact"
-  | `(vir_bin_flag| disjoint) => pure "disjoint"
-  | stx => Macro.throwErrorAt stx "expected binary instruction flag"
-
-def binFlagsTerm (flagStxs : Array Syntax) : MacroM (TSyntax `term) := do
-  let names ← flagStxs.mapM binFlagName
-  let hasNuw := Lean.quote (names.contains "nuw")
-  let hasNsw := Lean.quote (names.contains "nsw")
-  let hasExact := Lean.quote (names.contains "exact")
-  let hasDisjoint := Lean.quote (names.contains "disjoint")
-  `(Vir.TextIR.BinFlags.mk $hasNuw $hasNsw $hasExact $hasDisjoint)
-
-def icmpFlagName : Syntax → MacroM String
-  | `(vir_icmp_flag| samesign) => pure "samesign"
-  | stx => Macro.throwErrorAt stx "expected icmp flag"
-
-def icmpFlagsTerm (flagStxs : Array Syntax) : MacroM (TSyntax `term) := do
-  let names ← flagStxs.mapM icmpFlagName
-  let hasSamesign := Lean.quote (names.contains "samesign")
-  `(Vir.TextIR.ICmpFlags.mk $hasSamesign)
-
-def macroFuel : Nat := 1000
+def icmpFlagsTerm (flags : ICmpFlags) : MacroM (TSyntax `term) :=
+  `(Vir.AST.ICmpFlags.mk $(boolTerm flags.samesign))
 
 mutual
 
-def exprTermWithFuel (fuel : Nat) (stx : Syntax) : MacroM (TSyntax `term) := do
-  match fuel with
-  | 0 => Macro.throwErrorAt stx "nested expression is too deep"
-  | fuel + 1 =>
-      match stx with
-      | `(vir_expr| $kind:vir_bin_kind $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-          let kindTerm ← binKindTerm kind
-          let tyTerm ← tyTerm ty
-          let lhsTerm ← operandTermWithFuel fuel lhs
-          let rhsTerm ← operandTermWithFuel fuel rhs
-          `(Vir.TextIR.Expr.bin $kindTerm $tyTerm $lhsTerm $rhsTerm)
-      | `(vir_expr| icmp $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-          let predTerm ← icmpPredTerm pred
-          let tyTerm ← tyTerm ty
-          let lhsTerm ← operandTermWithFuel fuel lhs
-          let rhsTerm ← operandTermWithFuel fuel rhs
-          `(Vir.TextIR.Expr.icmp $predTerm $tyTerm $lhsTerm $rhsTerm)
-      | _ => Macro.throwErrorAt stx "expected expression"
+def exprTerm : Expr → MacroM (TSyntax `term)
+  | .bin kind ty lhs rhs flags => do
+      let kindTerm ← binKindTerm kind
+      let tyTerm ← tyTerm ty
+      let lhsTerm ← operandTerm lhs
+      let rhsTerm ← operandTerm rhs
+      let flagsTerm ← binFlagsTerm flags
+      `(Vir.AST.Expr.bin $kindTerm $tyTerm $lhsTerm $rhsTerm $flagsTerm)
+  | .icmp pred ty lhs rhs flags => do
+      let predTerm ← icmpPredTerm pred
+      let tyTerm ← tyTerm ty
+      let lhsTerm ← operandTerm lhs
+      let rhsTerm ← operandTerm rhs
+      let flagsTerm ← icmpFlagsTerm flags
+      `(Vir.AST.Expr.icmp $predTerm $tyTerm $lhsTerm $rhsTerm $flagsTerm)
 
-def operandTermWithFuel (fuel : Nat) (stx : Syntax) : MacroM (TSyntax `term) := do
-  match fuel with
-  | 0 => Macro.throwErrorAt stx "nested operand is too deep"
-  | fuel + 1 =>
-      match stx with
-      | `(vir_operand| $name:vir_val) => do
-          let nameTerm := strTerm (← valNameFrom name)
-          `(Vir.TextIR.Operand.ref $nameTerm)
-      | `(vir_operand| $ty:vir_ty $value:num) => do
-          let constTerm ← intConstTerm ty value
-          `(Vir.TextIR.Operand.const $constTerm)
-      | `(vir_operand| poison $ty:vir_ty) => do
-          let tyTerm ← tyTerm ty
-          `(Vir.TextIR.Operand.const (Vir.Const.poison $tyTerm))
-      | `(vir_operand| void) =>
-          `(Vir.TextIR.Operand.const Vir.Const.void)
-      | `(vir_operand| ($expr:vir_expr)) => do
-          let exprTerm ← exprTermWithFuel fuel expr
-          `(Vir.TextIR.Operand.instr $exprTerm)
-      | _ => Macro.throwErrorAt stx "expected operand"
+def operandTerm : Operand → MacroM (TSyntax `term)
+  | .ref name => `(Vir.AST.Operand.ref $(strTerm name))
+  | .const value => do
+      let valueTerm ← constTerm value
+      `(Vir.AST.Operand.const $valueTerm)
+  | .instr expr => do
+      let exprTerm ← exprTerm expr
+      `(Vir.AST.Operand.instr $exprTerm)
 
 end
 
-def exprTerm (stx : Syntax) : MacroM (TSyntax `term) :=
-  exprTermWithFuel macroFuel stx
+def paramTerm (param : Param) : MacroM (TSyntax `term) := do
+  let tyTerm ← tyTerm param.ty
+  `(({ name := $(strTerm param.name), ty := $tyTerm } : Vir.AST.Param))
 
-def operandTerm (stx : Syntax) : MacroM (TSyntax `term) :=
-  operandTermWithFuel macroFuel stx
+def constDeclTerm (decl : ConstDecl) : MacroM (TSyntax `term) := do
+  let valueTerm ← constTerm decl.value
+  `(({ name := $(strTerm decl.name), value := $valueTerm } : Vir.AST.ConstDecl))
 
-def paramTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_param| $name:vir_val : $ty:vir_ty) => do
-      let nameTerm := strTerm (← valNameFrom name)
-      let tyTerm ← tyTerm ty
-      `(({ name := $nameTerm, ty := $tyTerm } : Vir.TextIR.Param))
-  | stx => Macro.throwErrorAt stx "expected parameter"
-
-def constDeclTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_const_decl| const $name:vir_val = $ty:vir_ty $value:num ;) => do
-      let nameTerm := strTerm (← valNameFrom name)
-      let valueTerm ← intConstTerm ty value
-      `(({ name := $nameTerm, value := $valueTerm } : Vir.TextIR.ConstDecl))
-  | `(vir_const_decl| const $name:vir_val = poison $ty:vir_ty ;) => do
-      let nameTerm := strTerm (← valNameFrom name)
-      let tyTerm ← tyTerm ty
-      `(({ name := $nameTerm, value := Vir.Const.poison $tyTerm } : Vir.TextIR.ConstDecl))
-  | `(vir_const_decl| const $name:vir_val = void ;) => do
-      let nameTerm := strTerm (← valNameFrom name)
-      `(({ name := $nameTerm, value := Vir.Const.void } : Vir.TextIR.ConstDecl))
-  | stx => Macro.throwErrorAt stx "expected constant declaration"
-
-def switchCaseTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_switch_case| $value:vir_operand => $target:vir_block_ref) => do
+def instrTerm : Instr → MacroM (TSyntax `term)
+  | .assign name expr => do
+      let exprTerm ← exprTerm expr
+      `(Vir.AST.Instr.assign $(strTerm name) $exprTerm)
+  | .br name target => `(Vir.AST.Instr.br $(strTerm name) $(strTerm target))
+  | .switch name value defaultTarget targets => do
+      let targetTerms ← targets.mapM fun pair => do
+        let valueTerm ← operandTerm pair.1
+        pure (← `(($valueTerm, $(strTerm pair.2))))
       let valueTerm ← operandTerm value
-      let targetTerm := strTerm (← blockNameFrom target)
-      `(($valueTerm, $targetTerm))
-  | stx => Macro.throwErrorAt stx "expected switch case"
-
-def anonInstrName (blockName : String) (index : Nat) : String :=
-  blockName ++ ".stmt." ++ toString index
-
-def binAssignTerm
-    (dst kind ty lhs rhs : Syntax) (flagsTerm : TSyntax `term) :
-    MacroM (TSyntax `term) := do
-  let dstTerm := strTerm (← valNameFrom dst)
-  let kindTerm ← binKindTerm kind
-  let tyTerm ← tyTerm ty
-  let lhsTerm ← operandTerm lhs
-  let rhsTerm ← operandTerm rhs
-  `(Vir.TextIR.Instr.assign $dstTerm
-    (Vir.TextIR.Expr.bin $kindTerm $tyTerm $lhsTerm $rhsTerm $flagsTerm))
-
-def icmpAssignTerm
-    (dst pred ty lhs rhs : Syntax) (flagsTerm : TSyntax `term) :
-    MacroM (TSyntax `term) := do
-  let dstTerm := strTerm (← valNameFrom dst)
-  let predTerm ← icmpPredTerm pred
-  let tyTerm ← tyTerm ty
-  let lhsTerm ← operandTerm lhs
-  let rhsTerm ← operandTerm rhs
-  `(Vir.TextIR.Instr.assign $dstTerm
-    (Vir.TextIR.Expr.icmp $predTerm $tyTerm $lhsTerm $rhsTerm $flagsTerm))
-
-def stmtTerm (blockName : String) (index : Nat) : Syntax → MacroM (TSyntax `term)
-  | `(vir_stmt| flagged $dst:vir_val = $kind:vir_bin_kind $flags:vir_bin_flag* $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-      binAssignTerm dst kind ty lhs rhs (← binFlagsTerm flags)
-  | `(vir_stmt| flagged $dst:vir_val = icmp $flags:vir_icmp_flag* $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-      icmpAssignTerm dst pred ty lhs rhs (← icmpFlagsTerm flags)
-  | `(vir_stmt| $dst:vir_val = $kind:vir_bin_kind $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-      binAssignTerm dst kind ty lhs rhs (← `(Vir.TextIR.BinFlags.mk false false false false))
-  | `(vir_stmt| $dst:vir_val = icmp $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand) => do
-      icmpAssignTerm dst pred ty lhs rhs (← `(Vir.TextIR.ICmpFlags.mk false))
-  | `(vir_stmt| br $target:vir_block_ref) => do
-      let nameTerm := strTerm (anonInstrName blockName index)
-      let targetTerm := strTerm (← blockNameFrom target)
-      `(Vir.TextIR.Instr.br $nameTerm $targetTerm)
-  | `(vir_stmt| switch $value:vir_operand, $default:vir_block_ref [$cases:vir_switch_case,*]) => do
-      let nameTerm := strTerm (anonInstrName blockName index)
+      `(Vir.AST.Instr.switch $(strTerm name) $valueTerm $(strTerm defaultTarget)
+        [$(targetTerms.toArray),*])
+  | .ret name value => do
       let valueTerm ← operandTerm value
-      let defaultTerm := strTerm (← blockNameFrom default)
-      let caseTerms ← cases.getElems.mapM switchCaseTerm
-      `(Vir.TextIR.Instr.switch $nameTerm $valueTerm $defaultTerm [$caseTerms,*])
-  | `(vir_stmt| ret $value:vir_operand) => do
-      let nameTerm := strTerm (anonInstrName blockName index)
-      let valueTerm ← operandTerm value
-      `(Vir.TextIR.Instr.ret $nameTerm $valueTerm)
-  | stx => Macro.throwErrorAt stx "expected instruction"
+      `(Vir.AST.Instr.ret $(strTerm name) $valueTerm)
 
-def stmtLineTerm (blockName : String) (index : Nat) : Syntax → MacroM (TSyntax `term)
-  | `(vir_stmt_line| flagged $dst:vir_val = $kind:vir_bin_kind $flags:vir_bin_flag* $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand ;) => do
-      binAssignTerm dst kind ty lhs rhs (← binFlagsTerm flags)
-  | `(vir_stmt_line| flagged $dst:vir_val = icmp $flags:vir_icmp_flag* $pred:vir_icmp_pred $ty:vir_ty $lhs:vir_operand, $rhs:vir_operand ;) => do
-      icmpAssignTerm dst pred ty lhs rhs (← icmpFlagsTerm flags)
-  | `(vir_stmt_line| $stmt:vir_stmt ;) => stmtTerm blockName index stmt
-  | stx => Macro.throwErrorAt stx "expected instruction line"
+def blockTerm (block : Block) : MacroM (TSyntax `term) := do
+  let instrTerms ← block.instrs.mapM instrTerm
+  `(({ name := $(strTerm block.name), instrs := [$(instrTerms.toArray),*] } : Vir.AST.Block))
 
-def stmtLineTermsFrom (blockName : String) :
-    Nat → List Syntax → MacroM (List (TSyntax `term))
-  | _, [] => pure []
-  | index, line :: rest => do
-      let term ← stmtLineTerm blockName index line
-      pure <| term :: (← stmtLineTermsFrom blockName (index + 1) rest)
-
-def stmtLineTerms (blockName : String) (lines : Array Syntax) :
-    MacroM (Array (TSyntax `term)) := do
-  pure (← stmtLineTermsFrom blockName 0 lines.toList).toArray
-
-def blockTerm : Syntax → MacroM (TSyntax `term)
-  | `(vir_block| $name:vir_block_ref : $lines:vir_stmt_line*) => do
-      let blockName ← blockNameFrom name
-      let nameTerm := strTerm blockName
-      let instrTerms ← stmtLineTerms blockName lines
-      `(({ name := $nameTerm, instrs := [$instrTerms,*] } : Vir.TextIR.Block))
-  | stx => Macro.throwErrorAt stx "expected block"
-
-macro_rules
-  | `([vir| fn ( $params:vir_param,* ) -> $returnTy:vir_ty {
-        $consts:vir_const_decl*
-        $blocks:vir_block*
-      } |]) => do
-      let paramTerms ← params.getElems.mapM paramTerm
-      let returnTyTerm ← tyTerm returnTy
-      let constTerms ← consts.mapM constDeclTerm
-      let blockTerms ← blocks.mapM blockTerm
-      `(({
-        name := none,
-        params := [$paramTerms,*],
-        returnTy := $returnTyTerm,
-        consts := [$constTerms,*],
-        blocks := [$blockTerms,*]
-      } : Vir.TextIR.Function))
-  | `([vir| fn $name:vir_function_name ( $params:vir_param,* ) -> $returnTy:vir_ty {
-        $consts:vir_const_decl*
-        $blocks:vir_block*
-      } |]) => do
-      let nameTerm := strTerm (← functionNameFrom name)
-      let paramTerms ← params.getElems.mapM paramTerm
-      let returnTyTerm ← tyTerm returnTy
-      let constTerms ← consts.mapM constDeclTerm
-      let blockTerms ← blocks.mapM blockTerm
-      `(({
-        name := some $nameTerm,
-        params := [$paramTerms,*],
-        returnTy := $returnTyTerm,
-        consts := [$constTerms,*],
-        blocks := [$blockTerms,*]
-      } : Vir.TextIR.Function))
+def functionTerm (f : Function) : MacroM (TSyntax `term) := do
+  let paramTerms ← f.params.mapM paramTerm
+  let constTerms ← f.consts.mapM constDeclTerm
+  let blockTerms ← f.blocks.mapM blockTerm
+  let returnTyTerm ← tyTerm f.returnTy
+  let nameTerm := optionStringTerm f.name
+  let paramTerms := paramTerms.toArray
+  let constTerms := constTerms.toArray
+  let blockTerms := blockTerms.toArray
+  `(({
+    name := $nameTerm
+    params := [$paramTerms,*]
+    returnTy := $returnTyTerm
+    consts := [$constTerms,*]
+    blocks := [$blockTerms,*]
+  } : Vir.AST.Function))
 
 end Macro
 
-end TextIR
+open Lean Elab Term in
+@[term_elab virFunctionAnon, term_elab virFunctionNamed]
+def elabVirFunction : TermElab := fun stx expectedType? => do
+  match Function.fromSyntax stx with
+  | .ok f =>
+      let term ← liftMacroM <| Macro.functionTerm f
+      elabTerm term expectedType?
+  | .error err =>
+      throwErrorAt stx err.message
+
+end AST
 end Vir

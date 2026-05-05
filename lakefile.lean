@@ -11,7 +11,7 @@ lean_lib VirTests where
   roots := #[
     `Vir.Analysis.DomTreeTest,
     `Vir.IR.ValidationTest,
-    `Vir.IR.TextIRTest
+    `Vir.IR.ASTTest
   ]
 
 @[default_target]

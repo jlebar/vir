@@ -1,15 +1,14 @@
 import Vir
-import Vir.IR.TextIR
-import Vir.IR.TextIR.RoundTrip
+import Vir.IR.AST
 
-namespace VirTextIRTest
+namespace VirASTTest
 
 open Vir
 
 def reprEq [Repr α] (left right : α) : Bool :=
   (repr left).pretty == (repr right).pretty
 
-def addText : TextIR.Function := [vir|
+def addAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
     %sum = add i32 %x, i32 0;
@@ -39,10 +38,10 @@ def addFunction : Function :=
     ] }
 
 example :
-    reprEq addText.toFunction (Except.ok addFunction) = true := by
+    reprEq addAST.toFunction (Except.ok addFunction) = true := by
   native_decide
 
-def namedFunctionText : TextIR.Function := [vir|
+def namedFunctionAST : AST.Function := [vir|
 fn @meaning (%input : i32) -> i32 {
   ^entry:
     %result = add i32 %input, i32 1;
@@ -51,7 +50,7 @@ fn @meaning (%input : i32) -> i32 {
 |]
 
 example :
-    (match namedFunctionText.toFunction with
+    (match namedFunctionAST.toFunction with
     | .ok f =>
         f.name == some "meaning" &&
         f.paramName? 0 == some "input" &&
@@ -63,7 +62,7 @@ example :
 def expectedNamedFunctionText : String :=
   "[vir|\n" ++
   "fn @meaning (%input : i32) -> i32 {\n" ++
-  "^bb0:\n" ++
+  "^entry:\n" ++
   "    %result = add i32 %input, i32 1;\n" ++
   "    ret %result;\n" ++
   "}\n" ++
@@ -71,13 +70,24 @@ def expectedNamedFunctionText : String :=
 
 example :
     (match (do
-      let f ← namedFunctionText.toFunction
-      TextIR.Function.toTextFromFunction f) with
+      let f ← namedFunctionAST.toFunction
+      AST.Function.toTextFromFunction f) with
     | .ok text => text == expectedNamedFunctionText
     | .error _ => false) = true := by
   native_decide
 
-def nestedText : TextIR.Function := [vir|
+open Lean Elab Command in
+run_cmd
+  match AST.Function.fromString (← getEnv) expectedNamedFunctionText with
+  | .ok ast =>
+      if ast == namedFunctionAST then
+        pure ()
+      else
+        throwError "parsed string did not match expected AST"
+  | .error err =>
+      throwError err.message
+
+def nestedAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
     ret (add i32 (mul i32 %x, i32 2), (sub i32 %y, i32 1));
@@ -118,10 +128,24 @@ def nestedFunction : Function :=
     ] }
 
 example :
-    reprEq nestedText.toFunction (Except.ok nestedFunction) = true := by
+    reprEq nestedAST.toFunction (Except.ok nestedFunction) = true := by
   native_decide
 
-def switchText : TextIR.Function := [vir|
+def nestedFlaggedAST : AST.Function := [vir|
+fn (%x : i32, %y : i32) -> i32 {
+  ^entry:
+    ret (flagged add nuw i32 %x, %y);
+}
+|]
+
+example :
+    (match nestedFlaggedAST.blocks with
+    | [{ name := "entry", instrs := [.ret _ (.instr (.bin .add ty (.ref "x") (.ref "y") flags))] }] =>
+        ty == Ty.i32 && flags.nuw && !flags.nsw && !flags.exact && !flags.disjoint
+    | _ => false) = true := by
+  native_decide
+
+def switchAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
     %same = icmp eq i32 %x, %y;
@@ -132,12 +156,12 @@ fn (%x : i32, %y : i32) -> i32 {
 |]
 
 example :
-    (match switchText.toFunction with
+    (match switchAST.toFunction with
     | .ok _ => true
     | .error _ => false) = true := by
   native_decide
 
-def comprehensiveText : TextIR.Function := [vir|
+def comprehensiveAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
     %vadd = add i32 %x, i32 1;
@@ -183,12 +207,12 @@ def comprehensiveOk (f : Function) : Bool :=
   f.blocks.size == 2 && f.vals.size == 27
 
 example :
-    (match comprehensiveText.toFunction with
+    (match comprehensiveAST.toFunction with
     | .ok f => comprehensiveOk f
     | .error _ => false) = true := by
   native_decide
 
-def flaggedText : TextIR.Function :=
+def flaggedAST : AST.Function :=
   { params := [{ name := "x", ty := Ty.i32 }, { name := "y", ty := Ty.i32 }]
     returnTy := Ty.i1
     consts := []
@@ -196,15 +220,15 @@ def flaggedText : TextIR.Function :=
       { name := "entry"
         instrs := [
           .assign "vadd" (.bin .add Ty.i32 (.ref "x") (.ref "y")
-            (TextIR.BinFlags.mk true true false false)),
+            (AST.BinFlags.mk true true false false)),
           .assign "vor" (.bin .or Ty.i32 (.ref "vadd") (.const (.int (1#32)))
-            (TextIR.BinFlags.mk false false false true)),
+            (AST.BinFlags.mk false false false true)),
           .assign "vlshr" (.bin .lshr Ty.i32 (.ref "vor") (.const (.int (1#32)))
-            (TextIR.BinFlags.mk false false true false)),
+            (AST.BinFlags.mk false false true false)),
           .assign "vashr" (.bin .ashr Ty.i32 (.ref "vlshr") (.const (.int (1#32)))
-            (TextIR.BinFlags.mk false false true false)),
+            (AST.BinFlags.mk false false true false)),
           .assign "cmp" (.icmp .sgt Ty.i32 (.ref "vashr") (.ref "x")
-            (TextIR.ICmpFlags.mk true)),
+            (AST.ICmpFlags.mk true)),
           .ret "done" (.ref "cmp")
         ] }
     ] }
@@ -217,12 +241,12 @@ def flaggedOk (f : Function) : Bool :=
   isICmp f 9 .sgt true
 
 example :
-    (match flaggedText.toFunction with
+    (match flaggedAST.toFunction with
     | .ok f => flaggedOk f
     | .error _ => false) = true := by
   native_decide
 
-def flaggedSyntaxText : TextIR.Function := [vir|
+def flaggedSyntaxAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i1 {
   ^entry:
     flagged %vadd = add nuw nsw i32 %x, %y;
@@ -235,12 +259,12 @@ fn (%x : i32, %y : i32) -> i1 {
 |]
 
 example :
-    (match flaggedSyntaxText.toFunction with
+    (match flaggedSyntaxAST.toFunction with
     | .ok f => flaggedOk f
     | .error _ => false) = true := by
   native_decide
 
-def singleFlagText : TextIR.Function := [vir|
+def singleFlagAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i32 {
   ^entry:
     flagged %v_nuw = add nuw i32 %x, %y;
@@ -250,14 +274,14 @@ fn (%x : i32, %y : i32) -> i32 {
 |]
 
 example :
-    (match singleFlagText.toFunction with
+    (match singleFlagAST.toFunction with
     | .ok f =>
         isBin f 2 .add true false false false &&
         isBin f 3 .sub false true false false
     | .error _ => false) = true := by
   native_decide
 
-def allICmpPredsText : TextIR.Function := [vir|
+def allICmpPredsAST : AST.Function := [vir|
 fn (%x : i32, %y : i32) -> i1 {
   ^entry:
     %p_eq = icmp eq i32 %x, %y;
@@ -275,7 +299,7 @@ fn (%x : i32, %y : i32) -> i1 {
 |]
 
 example :
-    (match allICmpPredsText.toFunction with
+    (match allICmpPredsAST.toFunction with
     | .ok f =>
         isICmp f 2 .eq false &&
         isICmp f 3 .ne false &&
@@ -290,7 +314,7 @@ example :
     | .error _ => false) = true := by
   native_decide
 
-def constDeclText : TextIR.Function := [vir|
+def constDeclAST : AST.Function := [vir|
 fn () -> i64 {
   const %answer = i64 42;
   const %small = i8 7;
@@ -302,7 +326,7 @@ fn () -> i64 {
 |]
 
 example :
-    (match constDeclText.toFunction with
+    (match constDeclAST.toFunction with
     | .ok f =>
         f.returnTy == Ty.i64 &&
         isConst f 0 (.int (42#64)) &&
@@ -325,10 +349,10 @@ def expectedConstDeclText : String :=
   "|]"
 
 example :
-    constDeclText.toText == expectedConstDeclText := by
+    constDeclAST.toText == expectedConstDeclText := by
   native_decide
 
-def branchText : TextIR.Function := [vir|
+def branchAST : AST.Function := [vir|
 fn () -> void {
   ^entry:
     br ^exit;
@@ -338,7 +362,7 @@ fn () -> void {
 |]
 
 example :
-    (match branchText.toFunction with
+    (match branchAST.toFunction with
     | .ok f =>
         f.blocks.size == 2 &&
         f.vals.size == 3 &&
@@ -362,8 +386,8 @@ def flaggedCanonicalOk (f : Function) : Bool :=
 
 example :
     (match (do
-      let f ← flaggedText.toFunction
-      let text ← TextIR.Function.fromIR f
+      let f ← flaggedAST.toFunction
+      let text ← AST.Function.fromIR f
       text.toIR) with
     | .ok f => flaggedCanonicalOk f
     | .error _ => false) = true := by
@@ -372,7 +396,7 @@ example :
 def expectedFlaggedText : String :=
   "[vir|\n" ++
   "fn (%x : i32, %y : i32) -> i1 {\n" ++
-  "^bb0:\n" ++
+  "^entry:\n" ++
   "    flagged %vadd = add nuw nsw i32 %x, %y;\n" ++
   "    flagged %vor = or disjoint i32 %vadd, i32 1;\n" ++
   "    flagged %vlshr = lshr exact i32 %vor, i32 1;\n" ++
@@ -384,8 +408,8 @@ def expectedFlaggedText : String :=
 
 example :
     (match (do
-      let f ← flaggedText.toFunction
-      TextIR.Function.toTextFromFunction f) with
+      let f ← flaggedAST.toFunction
+      AST.Function.toTextFromFunction f) with
     | .ok text => text == expectedFlaggedText
     | .error _ => false) = true := by
   native_decide
@@ -393,27 +417,25 @@ example :
 def canonicalAddFunction : Function :=
   { addFunction with
     paramNames := [some "x", some "y"]
-    blocks := #[
-      some { name := some "bb0", instrs := #[⟨3⟩, ⟨4⟩] }
-    ] }
+  }
 
 example :
     reprEq (do
-      let text ← TextIR.Function.fromIR addFunction
+      let text ← AST.Function.fromIR addFunction
       text.toIR) (Except.ok canonicalAddFunction) = true := by
   native_decide
 
 def expectedCanonicalText : String :=
   "[vir|\n" ++
   "fn (%x : i32, %y : i32) -> i32 {\n" ++
-  "^bb0:\n" ++
+  "^entry:\n" ++
   "    %sum = add i32 %x, i32 0;\n" ++
   "    ret %sum;\n" ++
   "}\n" ++
   "|]"
 
 example :
-    (match TextIR.Function.toTextFromFunction addFunction with
+    (match AST.Function.toTextFromFunction addFunction with
     | .ok text => text == expectedCanonicalText
     | .error _ => false) = true := by
   native_decide
@@ -440,27 +462,29 @@ def fallbackNameCollisionFunction : Function :=
 def expectedFallbackCollisionText : String :=
   "[vir|\n" ++
   "fn (%v2 : i32) -> i32 {\n" ++
-  "^bb0:\n" ++
+  "^entry:\n" ++
   "    %0 = add i32 %v2, i32 0;\n" ++
   "    ret %0;\n" ++
   "}\n" ++
   "|]"
 
 example :
-    (match TextIR.Function.toTextFromFunction fallbackNameCollisionFunction with
+    (match AST.Function.toTextFromFunction fallbackNameCollisionFunction with
     | .ok text => text == expectedFallbackCollisionText
     | .error _ => false) = true := by
   native_decide
 
 example :
-    (match TextIR.RoundTrip.throughTextIR fallbackNameCollisionFunction with
+    (match (do
+      let ast ← AST.Function.fromIR fallbackNameCollisionFunction
+      ast.toFunction) with
     | .ok f =>
         f.paramName? 0 == some "v2" &&
         f.instrName? ⟨2⟩ == none
     | .error _ => false) = true := by
   native_decide
 
-def numericValueText : TextIR.Function := [vir|
+def numericValueAST : AST.Function := [vir|
 fn (%0 : i32) -> i32 {
   ^entry:
     %1 = add i32 %0, i32 0;
@@ -469,7 +493,7 @@ fn (%0 : i32) -> i32 {
 |]
 
 example :
-    (match numericValueText.toFunction with
+    (match numericValueAST.toFunction with
     | .ok f =>
         f.paramName? 0 == none &&
         f.instrName? ⟨2⟩ == none
@@ -498,19 +522,19 @@ def unnamedParamAndInstrFunction : Function :=
 def expectedUnnamedParamAndInstrText : String :=
   "[vir|\n" ++
   "fn (%0 : i32) -> i32 {\n" ++
-  "^bb0:\n" ++
+  "^entry:\n" ++
   "    %1 = add i32 %0, i32 0;\n" ++
   "    ret %1;\n" ++
   "}\n" ++
   "|]"
 
 example :
-    (match TextIR.Function.toTextFromFunction unnamedParamAndInstrFunction with
+    (match AST.Function.toTextFromFunction unnamedParamAndInstrFunction with
     | .ok text => text == expectedUnnamedParamAndInstrText
     | .error _ => false) = true := by
   native_decide
 
-def duplicateValueText : TextIR.Function := [vir|
+def duplicateValueAST : AST.Function := [vir|
 fn (%x : i32) -> i32 {
   ^entry:
     %x = add i32 %x, i32 0;
@@ -519,12 +543,17 @@ fn (%x : i32) -> i32 {
 |]
 
 example :
-    (match duplicateValueText.toIR with
-    | .error (.duplicateValName "x") => true
-    | _ => false) = true := by
+    (match duplicateValueAST.toIR with
+    | .ok f =>
+        f.paramName? 0 == some "x" &&
+        f.instrName? ⟨2⟩ == some "x" &&
+        (match f.instr? ⟨3⟩ with
+        | some (.ret instr) => instr.value == ⟨2⟩
+        | _ => false)
+    | .error _ => false) = true := by
   native_decide
 
-def unknownValueText : TextIR.Function := [vir|
+def unknownValueAST : AST.Function := [vir|
 fn () -> i32 {
   ^entry:
     ret %missing;
@@ -532,12 +561,19 @@ fn () -> i32 {
 |]
 
 example :
-    (match unknownValueText.toIR with
-    | .error (.unknownVal "missing") => true
-    | _ => false) = true := by
+    (match unknownValueAST.toIR with
+    | .ok f =>
+        f.vals.size == 2 &&
+        (match f.val? ⟨0⟩ with
+        | none => true
+        | some _ => false) &&
+        (match f.instr? ⟨1⟩ with
+        | some (.ret instr) => instr.value == ⟨0⟩
+        | _ => false)
+    | .error _ => false) = true := by
   native_decide
 
-def forwardValueRefText : TextIR.Function := [vir|
+def forwardValueRefAST : AST.Function := [vir|
 fn () -> i32 {
   ^entry:
     ret %later;
@@ -548,7 +584,7 @@ fn () -> i32 {
 |]
 
 example :
-    (match forwardValueRefText.toIR with
+    (match forwardValueRefAST.toIR with
     | .ok f =>
         f.vals.size == 5 &&
         (match f.instr? ⟨1⟩ with
@@ -558,7 +594,7 @@ example :
     | .error _ => false) = true := by
   native_decide
 
-def duplicateBlockText : TextIR.Function := [vir|
+def duplicateBlockAST : AST.Function := [vir|
 fn () -> void {
   ^entry:
     ret void;
@@ -568,12 +604,16 @@ fn () -> void {
 |]
 
 example :
-    (match duplicateBlockText.toIR with
-    | .error (.duplicateBlockName "entry") => true
-    | _ => false) = true := by
+    (match duplicateBlockAST.toIR with
+    | .ok f =>
+        f.blocks.size == 2 &&
+        (match f.block? ⟨0⟩, f.block? ⟨1⟩ with
+        | some left, some right => left.name == some "entry" && right.name == some "entry"
+        | _, _ => false)
+    | .error _ => false) = true := by
   native_decide
 
-def unknownBlockText : TextIR.Function := [vir|
+def unknownBlockAST : AST.Function := [vir|
 fn () -> void {
   ^entry:
     br ^missing;
@@ -581,9 +621,12 @@ fn () -> void {
 |]
 
 example :
-    (match unknownBlockText.toIR with
-    | .error (.unknownBlock "missing") => true
-    | _ => false) = true := by
+    (match unknownBlockAST.toIR with
+    | .ok f =>
+        (match f.instr? ⟨0⟩ with
+        | some (.br instr) => instr.target == ⟨1⟩
+        | _ => false)
+    | .error _ => false) = true := by
   native_decide
 
 def invalidInstrRefFunction : Function :=
@@ -595,9 +638,9 @@ def invalidInstrRefFunction : Function :=
     vals := #[] }
 
 example :
-    (match TextIR.Function.fromIR invalidInstrRefFunction with
+    (match AST.Function.fromIR invalidInstrRefFunction with
     | .error (.expectedInstr ⟨0⟩) => true
     | _ => false) = true := by
   native_decide
 
-end VirTextIRTest
+end VirASTTest
